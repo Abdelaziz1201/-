@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">طاكسي الناظور</string>
+    <string name="tagline">منصتك الذكية لسائقي سيارات الأجرة والركاب بالناظور</string>
+    <string name="sign_in_google">تسجيل الدخول بحساب Google</string>
+    <string name="auth_subtitle">تفاوض مباشر على الثمن، طلبات فورية في كافة أحياء الناظور والنواحي، ومتابعة يومية للمداخيل.</string>
+    <string name="nav_radar">الطلبات</string>
+    <string name="nav_active">رحلتي</string>
+    <string name="nav_earnings">المداخيل</string>
+    <string name="nav_profile">حسابي</string>
+    <string name="status_online">متصل</string>
+    <string name="status_offline">غير متصل</string>
+    <string name="filter_all">الكل</string>
+    <string name="taxi_petit">طاكسي صغير</string>
+    <string name="taxi_grand">طاكسي كبير</string>
+    <string name="currency_dh">د.م.</string>
+    <string name="error_generic">حدث خطأ غير متوقع، يرجى المحاولة مجدداً.</string>
+    <string name="sign_out">تسجيل الخروج</string>
+    <string name="cd_app_logo">شعار طاكسي الناظور</string>
+    <string name="cd_hero_banner">مشهد كورنيش الناظور وبحيرة مارتشيكا</string>
+    <string name="cd_driver_avatar">صورة السائق</string>
+    <string name="cd_empty_rides">لا توجد رحلات حالياً</string>
+</resources>

@@ -1,0 +1,244 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const PASSENGER_UID = "passenger_123";
+const DRIVER_UID = "driver_456";
+const OTHER_UID = "other_789";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) await testEnv.cleanup();
+});
+
+beforeEach(async () => {
+  if (testEnv) await testEnv.clearFirestore();
+});
+
+test("Unauthenticated users cannot read or write rideRequests or users", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("rideRequests").where("status", "==", "OPEN").get());
+  await assertFails(unauthDb.collection("users").doc(DRIVER_UID).get());
+});
+
+test("User profile and private PII isolation", async () => {
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    driverDb.collection("users").doc(DRIVER_UID).set({
+      userId: DRIVER_UID,
+      displayName: "أحمد الناظوري",
+      role: "DRIVER",
+      taxiType: "PETIT",
+      taxiNumber: "142",
+      online: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Other user cannot read driver profile or private info
+  await assertFails(otherDb.collection("users").doc(DRIVER_UID).get());
+
+  // Private PII doc
+  await assertSucceeds(
+    driverDb.collection("users").doc(DRIVER_UID).collection("private").doc("info").set({
+      userId: DRIVER_UID,
+      phone: "+212600000000",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    otherDb.collection("users").doc(DRIVER_UID).collection("private").doc("info").get()
+  );
+
+  // Future timestamp rejected
+  await assertFails(
+    driverDb.collection("users").doc(DRIVER_UID).update({
+      online: false,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+test("Manual street-hail trips are owner-scoped", async () => {
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    driverDb.collection("users").doc(DRIVER_UID).collection("manualTrips").doc("trip_1").set({
+      userId: DRIVER_UID,
+      pickup: "ساحة التحرير",
+      dropoff: "حي المطار",
+      fareDh: 15,
+      taxiType: "PETIT",
+      passengersCount: 2,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("users").doc(DRIVER_UID).collection("manualTrips").get()
+  );
+  await assertFails(
+    otherDb.collection("users").doc(DRIVER_UID).collection("manualTrips").get()
+  );
+  // Petit Taxi below minimum fare (9 DH) must be rejected
+  await assertFails(
+    driverDb.collection("users").doc(DRIVER_UID).collection("manualTrips").doc("trip_low").set({
+      userId: DRIVER_UID,
+      pickup: "ساحة التحرير",
+      dropoff: "حي المطار",
+      fareDh: 8,
+      taxiType: "PETIT",
+      passengersCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Full ride request & bidding lifecycle", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  // Passenger posts OPEN ride
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_1").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "كريم",
+      pickupArea: "كورنيش الناظور",
+      dropoffArea: "حي المطار",
+      pickupKey: "CORNICHE",
+      dropoffKey: "HAY_EL_MATAR",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 3.4,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Unfiltered list fails
+  await assertFails(driverDb.collection("rideRequests").get());
+  // Aligned OPEN query succeeds
+  await assertSucceeds(driverDb.collection("rideRequests").where("status", "==", "OPEN").get());
+
+  // Reject ghost field on create
+  await assertFails(
+    passengerDb.collection("rideRequests").doc("ride_ghost").set({
+      id: "ride_ghost",
+      passengerId: PASSENGER_UID,
+      passengerName: "كريم",
+      pickupArea: "كورنيش الناظور",
+      dropoffArea: "حي المطار",
+      pickupKey: "CORNICHE",
+      dropoffKey: "HAY_EL_MATAR",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 3.4,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Driver places counter-offer bid
+  const bidId = `ride_1_${DRIVER_UID}`;
+  await assertSucceeds(
+    driverDb.collection("rideBids").doc(bidId).set({
+      rideId: "ride_1",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      driverName: "أحمد",
+      taxiType: "PETIT",
+      taxiNumber: "142",
+      bidFareDh: 20,
+      etaMinutes: 4,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Third user cannot read the bid
+  await assertFails(otherDb.collection("rideBids").doc(bidId).get());
+
+  // Passenger queries bids for ride_1 and accepts
+  await assertSucceeds(
+    passengerDb.collection("rideBids")
+      .where("rideId", "==", "ride_1")
+      .where("passengerId", "==", PASSENGER_UID)
+      .get()
+  );
+
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_1").update({
+      status: "ACCEPTED",
+      assignedDriverId: DRIVER_UID,
+      assignedDriverName: "أحمد",
+      assignedTaxiNumber: "142",
+      agreedFareDh: 20,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Other driver cannot modify accepted ride
+  await assertFails(
+    otherDb.collection("rideRequests").doc("ride_1").update({
+      status: "IN_PROGRESS",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Assigned driver progresses ride to COMPLETED
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_1").update({
+      status: "IN_PROGRESS",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_1").update({
+      status: "COMPLETED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Terminal state lock prevents further updates
+  await assertFails(
+    driverDb.collection("rideRequests").doc("ride_1").update({
+      status: "CANCELLED",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});

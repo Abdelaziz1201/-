@@ -1,0 +1,387 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.LocalTaxi
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.BidStatus
+import com.example.data.RideBid
+import com.example.data.RideRequest
+import com.example.data.RideStatus
+import com.example.data.TaxiType
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.data.UserRole
+import com.example.ui.components.NadorRadarMap
+import com.example.ui.components.RouteTimeline
+import com.example.ui.components.TaxiTypeBadge
+import com.example.ui.theme.TaxiNadorThemeExtras
+
+@Composable
+fun ActiveRideScreen(
+    profile: UserProfile?,
+    driverRidesState: UiState<List<RideRequest>>,
+    passengerRidesState: UiState<List<RideRequest>>,
+    driverBidsState: UiState<List<RideBid>>,
+    isBusy: Boolean,
+    onUpdateRideStatus: (String, RideStatus) -> Unit,
+    onWithdrawBid: (RideBid) -> Unit,
+    onGoToRadar: () -> Unit
+) {
+    val role = UserRole.safeValueOf(profile?.role)
+    val brand = TaxiNadorThemeExtras.brandColors
+
+    val activeRide = if (role == UserRole.DRIVER) {
+        (driverRidesState as? UiState.Success)?.data
+            ?.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
+    } else {
+        (passengerRidesState as? UiState.Success)?.data
+            ?.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
+    }
+
+    val pendingBids = (driverBidsState as? UiState.Success)?.data.orEmpty()
+        .filter { BidStatus.safeValueOf(it.status) == BidStatus.PENDING }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column {
+                Text(
+                    text = if (role == UserRole.DRIVER) "رحلتي النشطة وعروضي" else "تتبع رحلتك",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = if (activeRide != null) "تابع حالة الرحلة خطوة بخطوة"
+                    else "لا توجد رحلة قيد التنفيذ حالياً",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (activeRide == null) {
+            item {
+                EmptyRidesCard(
+                    title = "لا توجد رحلة نشطة",
+                    subtitle = if (role == UserRole.DRIVER) {
+                        "تصفح رادار طلبات الناظور واقبل رحلة أو أرسل عرضك للانطلاق."
+                    } else {
+                        "انشر طلب رحلة من شاشة الطلبات وانتظر قبول أحد السائقين."
+                    },
+                    actionLabel = "الانتقال إلى الطلبات",
+                    onAction = onGoToRadar
+                )
+            }
+        } else {
+            val status = RideStatus.safeValueOf(activeRide.status)
+            val agreedFare = if (activeRide.agreedFareDh > 0L) activeRide.agreedFareDh else activeRide.offeredFareDh
+
+            item {
+                NadorRadarMap(
+                    rides = emptyList(),
+                    selectedRideId = null,
+                    onRidePinClick = {},
+                    focusedRoute = activeRide.pickupKey to activeRide.dropoffKey,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                )
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = status.labelAr,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Text(
+                                text = "$agreedFare د.م.",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        // Step progress pills
+                        RideStepIndicator(currentStatus = status)
+
+                        RouteTimeline(
+                            pickup = activeRide.pickupArea,
+                            dropoff = activeRide.dropoffArea
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (role == UserRole.DRIVER) Icons.Rounded.Person else Icons.Rounded.LocalTaxi,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = if (role == UserRole.DRIVER) activeRide.passengerName
+                                        else activeRide.assignedDriverName.ifBlank { "سائق طاكسي" },
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = if (role == UserRole.DRIVER) "دفع نقداً • ${activeRide.distanceKm} كلم"
+                                        else buildString {
+                                            append("رقم الطاكسي: ")
+                                            append(activeRide.assignedTaxiNumber.ifBlank { "—" })
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TaxiTypeBadge(TaxiType.safeValueOf(activeRide.taxiType))
+                        }
+
+                        if (activeRide.note.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "ملاحظة: ${activeRide.note}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        if (role == UserRole.DRIVER) {
+                            val nextAction = when (status) {
+                                RideStatus.ACCEPTED -> RideStatus.EN_ROUTE to "أنا في الطريق للراكب"
+                                RideStatus.EN_ROUTE -> RideStatus.ARRIVED to "وصلت لنقطة الانطلاق"
+                                RideStatus.ARRIVED -> RideStatus.IN_PROGRESS to "بدء الرحلة الآن"
+                                RideStatus.IN_PROGRESS -> RideStatus.COMPLETED to "إتمام الرحلة وتحصيل $agreedFare د.م."
+                                else -> null
+                            }
+
+                            nextAction?.let { (nextStatus, label) ->
+                                Button(
+                                    onClick = { onUpdateRideStatus(activeRide.id, nextStatus) },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (nextStatus == RideStatus.COMPLETED) MaterialTheme.colorScheme.primary else brand.limeVolt,
+                                        contentColor = if (nextStatus == RideStatus.COMPLETED) Color.White else brand.onLimeVolt
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("ride_next_status_button")
+                                ) {
+                                    Icon(
+                                        imageVector = when (nextStatus) {
+                                            RideStatus.EN_ROUTE -> Icons.Rounded.Navigation
+                                            RideStatus.ARRIVED -> Icons.Rounded.DirectionsCar
+                                            RideStatus.IN_PROGRESS -> Icons.Rounded.Flag
+                                            else -> Icons.Rounded.CheckCircle
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(label, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+
+                            if (status != RideStatus.IN_PROGRESS) {
+                                OutlinedButton(
+                                    onClick = { onUpdateRideStatus(activeRide.id, RideStatus.CANCELLED) },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("إلغاء الرحلة")
+                                }
+                            }
+                        } else if (status != RideStatus.IN_PROGRESS) {
+                            OutlinedButton(
+                                onClick = { onUpdateRideStatus(activeRide.id, RideStatus.CANCELLED) },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Text("إلغاء الطلب")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Driver Pending Bids Section
+        if (role == UserRole.DRIVER && pendingBids.isNotEmpty()) {
+            item {
+                Text(
+                    text = "عروضك المرسلة بانتظار رد الركاب (${pendingBids.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            items(pendingBids, key = { it.id }) { bid ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "عرض بقيمة ${bid.bidFareDh} د.م.",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "وصول خلال ${bid.etaMinutes} د • ${BidStatus.safeValueOf(bid.status).labelAr}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { onWithdrawBid(bid) }) {
+                            Text("سحب العرض", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideStepIndicator(currentStatus: RideStatus) {
+    val steps = listOf(
+        RideStatus.ACCEPTED to "قبول",
+        RideStatus.EN_ROUTE to "في الطريق",
+        RideStatus.ARRIVED to "وصول",
+        RideStatus.IN_PROGRESS to "الرحلة"
+    )
+    val currentIndex = steps.indexOfFirst { it.first == currentStatus }.coerceAtLeast(0)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        steps.forEachIndexed { idx, (_, label) ->
+            val reached = idx <= currentIndex
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (reached) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (reached) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}

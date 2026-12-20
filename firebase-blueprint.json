@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public/owner driver or passenger profile without PII.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID (immutable)" },
+        "displayName": { "type": "string", "description": "Driver or passenger display name" },
+        "role": { "type": "string", "enum": ["DRIVER", "PASSENGER"] },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "taxiNumber": { "type": "string", "description": "Taxi plate/unit number in Nador" },
+        "licenseNumber": { "type": "string", "description": "Agrement number (رقم المأذونية)" },
+        "vehicleModel": { "type": "string", "description": "Vehicle make and model" },
+        "preferredZone": { "type": "string", "description": "Preferred operating area in Nador" },
+        "online": { "type": "boolean", "description": "Whether driver is currently accepting ride requests" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "role", "taxiType", "online", "createdAt", "updatedAt"]
+    },
+    "PrivateUserInfo": {
+      "title": "PrivateUserInfo",
+      "description": "Owner-only PII record (phone and email).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "ManualTrip": {
+      "title": "ManualTrip",
+      "description": "Driver street-hail offline cash trip log entry for earnings tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "pickup": { "type": "string" },
+        "dropoff": { "type": "string" },
+        "fareDh": { "type": "integer" },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "passengersCount": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "pickup", "dropoff", "fareDh", "taxiType", "passengersCount", "createdAt", "updatedAt"]
+    },
+    "RideRequest": {
+      "title": "RideRequest",
+      "description": "Live taxi ride request in Nador with passenger-offered fare.",
+      "type": "object",
+      "properties": {
+        "passengerId": { "type": "string" },
+        "passengerName": { "type": "string" },
+        "pickupArea": { "type": "string" },
+        "dropoffArea": { "type": "string" },
+        "pickupKey": { "type": "string" },
+        "dropoffKey": { "type": "string" },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "passengersCount": { "type": "integer" },
+        "offeredFareDh": { "type": "integer" },
+        "distanceKm": { "type": "number" },
+        "note": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED", "CANCELLED"]
+        },
+        "assignedDriverId": { "type": "string" },
+        "assignedDriverName": { "type": "string" },
+        "assignedTaxiNumber": { "type": "string" },
+        "agreedFareDh": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "passengerId", "passengerName", "pickupArea", "dropoffArea",
+        "pickupKey", "dropoffKey", "taxiType", "passengersCount",
+        "offeredFareDh", "distanceKm", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "RideBid": {
+      "title": "RideBid",
+      "description": "Driver price counter-offer on an open Nador ride request.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string" },
+        "passengerId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "driverName": { "type": "string" },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "taxiNumber": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "bidFareDh": { "type": "integer" },
+        "etaMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "WITHDRAWN"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "rideId", "passengerId", "driverId", "driverName", "taxiType",
+        "bidFareDh", "etaMinutes", "status", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated driver/passenger profile."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserInfo" },
+      "description": "Owner-only PII document (docId = info)."
+    },
+    "/users/{userId}/manualTrips/{tripId}": {
+      "schema": { "$ref": "#/entities/ManualTrip" },
+      "description": "Driver's street-hail cash trip log entries."
+    },
+    "/rideRequests/{rideId}": {
+      "schema": { "$ref": "#/entities/RideRequest" },
+      "description": "Live ride requests in Nador visible while OPEN or to ride participants."
+    },
+    "/rideBids/{bidId}": {
+      "schema": { "$ref": "#/entities/RideBid" },
+      "description": "Driver counter-offers visible strictly to the bidding driver or ride passenger."
+    }
+  }
+}

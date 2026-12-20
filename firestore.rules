@@ -1,0 +1,332 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Shared Helpers ──────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidMinFare(taxiType, fare) {
+      return fare is int && fare <= 2000 && (
+        (taxiType == 'PETIT' && fare >= 9) ||
+        (taxiType == 'GRAND' && fare >= 5)
+      );
+    }
+
+    // ─── Validation Blueprints ───────────────────────────────────────────────
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.role in ['DRIVER', 'PASSENGER'] &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             data.online is bool &&
+             isOptionalString(data, 'taxiNumber', 20) &&
+             isOptionalString(data, 'licenseNumber', 30) &&
+             isOptionalString(data, 'vehicleModel', 50) &&
+             isOptionalString(data, 'preferredZone', 50) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateUserInfo(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isOptionalString(data, 'phone', 24) &&
+             isOptionalString(data, 'email', 120) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidManualTrip(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.pickup is string && data.pickup.size() >= 1 && data.pickup.size() <= 80 &&
+             data.dropoff is string && data.dropoff.size() >= 1 && data.dropoff.size() <= 80 &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             isValidMinFare(data.taxiType, data.fareDh) &&
+             data.passengersCount is int && data.passengersCount >= 1 && data.passengersCount <= 6 &&
+             isOptionalString(data, 'note', 200) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRideRequest(data) {
+      return data.passengerId is string && data.passengerId.size() >= 1 && data.passengerId.size() <= 128 &&
+             data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 60 &&
+             data.pickupArea is string && data.pickupArea.size() >= 1 && data.pickupArea.size() <= 80 &&
+             data.dropoffArea is string && data.dropoffArea.size() >= 1 && data.dropoffArea.size() <= 80 &&
+             data.pickupKey is string && data.pickupKey.size() >= 1 && data.pickupKey.size() <= 40 &&
+             data.dropoffKey is string && data.dropoffKey.size() >= 1 && data.dropoffKey.size() <= 40 &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             data.passengersCount is int && data.passengersCount >= 1 && data.passengersCount <= 6 &&
+             isValidMinFare(data.taxiType, data.offeredFareDh) &&
+             data.distanceKm is number && data.distanceKm >= 0.1 && data.distanceKm <= 200 &&
+             data.status in ['OPEN', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+             isOptionalString(data, 'note', 200) &&
+             isOptionalString(data, 'assignedDriverId', 128) &&
+             isOptionalString(data, 'assignedDriverName', 60) &&
+             isOptionalString(data, 'assignedTaxiNumber', 20) &&
+             (!('agreedFareDh' in data) || isValidMinFare(data.taxiType, data.agreedFareDh)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDriverStatusTransition(fromStatus, toStatus) {
+      return (fromStatus == 'ACCEPTED' && toStatus in ['EN_ROUTE', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']) ||
+             (fromStatus == 'EN_ROUTE' && toStatus in ['ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']) ||
+             (fromStatus == 'ARRIVED' && toStatus in ['IN_PROGRESS', 'COMPLETED', 'CANCELLED']) ||
+             (fromStatus == 'IN_PROGRESS' && toStatus == 'COMPLETED');
+    }
+
+    function isValidRideBid(data) {
+      return isValidId(data.rideId) &&
+             data.passengerId is string && data.passengerId.size() >= 1 && data.passengerId.size() <= 128 &&
+             data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 60 &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             isOptionalString(data, 'taxiNumber', 20) &&
+             isOptionalString(data, 'vehicleModel', 50) &&
+             isValidMinFare(data.taxiType, data.bidFareDh) &&
+             data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 90 &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'WITHDRAWN'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // ─── /users/{userId} ─────────────────────────────────────────────────────
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'taxiType', 'online', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'role', 'taxiType', 'taxiNumber',
+                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'role', 'taxiType', 'taxiNumber',
+                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Strictly owner-only PII subcollection (phone, email)
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         docId == 'info' &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'phone', 'email', 'createdAt', 'updatedAt']) &&
+                         isValidPrivateUserInfo(incoming());
+
+        allow update: if isOwner(userId) &&
+                         docId == 'info' &&
+                         isValidPrivateUserInfo(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && docId == 'info';
+      }
+
+      // Driver's street-hail cash trips ledger
+      match /manualTrips/{tripId} {
+        allow get: if isOwner(userId) && isValidId(tripId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(tripId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'pickup', 'dropoff', 'fareDh', 'taxiType', 'passengersCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'pickup', 'dropoff', 'fareDh', 'taxiType', 'passengersCount', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidManualTrip(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(tripId) &&
+                         isValidManualTrip(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['pickup', 'dropoff', 'fareDh', 'taxiType', 'passengersCount', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(tripId);
+      }
+    }
+
+    // ─── /rideRequests/{rideId} ──────────────────────────────────────────────
+    match /rideRequests/{rideId} {
+      allow get: if isSignedIn() && isValidId(rideId) && (
+        existing().status == 'OPEN' ||
+        existing().passengerId == request.auth.uid ||
+        ('assignedDriverId' in existing() && existing().assignedDriverId == request.auth.uid)
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.status == 'OPEN' ||
+        resource.data.passengerId == request.auth.uid ||
+        resource.data.assignedDriverId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       incoming().passengerId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       !('assignedDriverId' in incoming()) &&
+                       !('assignedDriverName' in incoming()) &&
+                       !('assignedTaxiNumber' in incoming()) &&
+                       !('agreedFareDh' in incoming()) &&
+                       incoming().keys().hasAll([
+                         'passengerId', 'passengerName', 'pickupArea', 'dropoffArea',
+                         'pickupKey', 'dropoffKey', 'taxiType', 'passengersCount',
+                         'offeredFareDh', 'distanceKm', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'passengerId', 'passengerName', 'pickupArea', 'dropoffArea',
+                         'pickupKey', 'dropoffKey', 'taxiType', 'passengersCount',
+                         'offeredFareDh', 'distanceKm', 'note', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidRideRequest(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidRideRequest(incoming()) &&
+                       incoming().passengerId == existing().passengerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       !(existing().status in ['COMPLETED', 'CANCELLED']) && (
+                         // Action 1: Passenger updates offered fare/note while OPEN
+                         (existing().passengerId == request.auth.uid &&
+                          existing().status == 'OPEN' &&
+                          incoming().status == 'OPEN' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['offeredFareDh', 'note', 'updatedAt'])) ||
+                         // Action 2: Passenger cancels OPEN or ACCEPTED ride
+                         (existing().passengerId == request.auth.uid &&
+                          existing().status in ['OPEN', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED'] &&
+                          incoming().status == 'CANCELLED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Action 3: Passenger accepts a driver's bid while OPEN
+                         (existing().passengerId == request.auth.uid &&
+                          existing().status == 'OPEN' &&
+                          incoming().status == 'ACCEPTED' &&
+                          'assignedDriverId' in incoming() &&
+                          incoming().assignedDriverId.size() >= 1 &&
+                          'agreedFareDh' in incoming() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
+                          ])) ||
+                         // Action 4: Driver instantly accepts an OPEN ride at passenger's offered fare
+                         (existing().status == 'OPEN' &&
+                          incoming().status == 'ACCEPTED' &&
+                          incoming().assignedDriverId == request.auth.uid &&
+                          incoming().agreedFareDh == existing().offeredFareDh &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
+                          ])) ||
+                         // Action 5: Assigned driver progresses ride lifecycle or cancels before pickup
+                         ('assignedDriverId' in existing() &&
+                          existing().assignedDriverId == request.auth.uid &&
+                          incoming().assignedDriverId == existing().assignedDriverId &&
+                          isValidDriverStatusTransition(existing().status, incoming().status) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       existing().passengerId == request.auth.uid &&
+                       existing().status == 'OPEN';
+    }
+
+    // ─── /rideBids/{bidId} ───────────────────────────────────────────────────
+    match /rideBids/{bidId} {
+      allow get: if isSignedIn() && isValidId(bidId) && (
+        existing().driverId == request.auth.uid ||
+        existing().passengerId == request.auth.uid
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.driverId == request.auth.uid ||
+        resource.data.passengerId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(bidId) &&
+                       bidId == (incoming().rideId + '_' + request.auth.uid) &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'rideId', 'passengerId', 'driverId', 'driverName', 'taxiType',
+                         'bidFareDh', 'etaMinutes', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'rideId', 'passengerId', 'driverId', 'driverName', 'taxiType',
+                         'taxiNumber', 'vehicleModel', 'bidFareDh', 'etaMinutes', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidRideBid(incoming()) &&
+                       exists(/databases/$(database)/documents/rideRequests/$(incoming().rideId)) &&
+                       get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.status == 'OPEN' &&
+                       get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.passengerId == incoming().passengerId;
+
+      allow update: if isSignedIn() &&
+                       isValidId(bidId) &&
+                       isValidRideBid(incoming()) &&
+                       incoming().rideId == existing().rideId &&
+                       incoming().passengerId == existing().passengerId &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().status == 'PENDING' && (
+                         // Driver updates counter-offer amount/ETA or withdraws
+                         (existing().driverId == request.auth.uid &&
+                          incoming().status in ['PENDING', 'WITHDRAWN'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['bidFareDh', 'etaMinutes', 'status', 'updatedAt'])) ||
+                         // Passenger accepts or rejects a pending bid
+                         (existing().passengerId == request.auth.uid &&
+                          incoming().status in ['ACCEPTED', 'REJECTED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(bidId) &&
+                       existing().driverId == request.auth.uid &&
+                       existing().status in ['PENDING', 'WITHDRAWN'];
+    }
+  }
+}

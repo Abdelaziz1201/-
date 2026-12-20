@@ -1,0 +1,6 @@
+{
+  "name": "طاكسي الناظور",
+  "description": "تطبيق لسائقي سيارات الأجرة والركاب بمدينة الناظور بنظام التفاوض المباشر على السعر مع طلبات مباشرة وتاريخ الرحلات والأرباح.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
