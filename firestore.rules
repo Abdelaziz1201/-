@@ -16,6 +16,19 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email.lower() == 'abdelazizsekali93@gmail.com';
+    }
+
+    function isApprovedDriver(uid) {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/driverApplications/$(uid)) &&
+        get(/databases/$(database)/documents/driverApplications/$(uid)).data.status == 'APPROVED'
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -34,6 +47,10 @@ service cloud.firestore {
 
     function isOptionalString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalCoord(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
     function isValidMinFare(taxiType, fare) {
@@ -95,6 +112,10 @@ service cloud.firestore {
              isOptionalString(data, 'assignedDriverName', 60) &&
              isOptionalString(data, 'assignedTaxiNumber', 20) &&
              (!('agreedFareDh' in data) || isValidMinFare(data.taxiType, data.agreedFareDh)) &&
+             isOptionalCoord(data, 'pickupLat', -90, 90) &&
+             isOptionalCoord(data, 'pickupLng', -180, 180) &&
+             isOptionalCoord(data, 'dropoffLat', -90, 90) &&
+             isOptionalCoord(data, 'dropoffLng', -180, 180) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -118,6 +139,48 @@ service cloud.firestore {
              data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 90 &&
              data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'WITHDRAWN'] &&
              isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOnlineDriver(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             isOptionalString(data, 'taxiNumber', 20) &&
+             isOptionalString(data, 'vehicleModel', 50) &&
+             isOptionalString(data, 'preferredZone', 50) &&
+             data.zoneKey is string && data.zoneKey.size() >= 1 && data.zoneKey.size() <= 40 &&
+             data.online is bool &&
+             isOptionalCoord(data, 'lat', -90, 90) &&
+             isOptionalCoord(data, 'lng', -180, 180) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDriverApplication(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isOptionalString(data, 'phone', 24) &&
+             isOptionalString(data, 'email', 120) &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             data.taxiNumber is string && data.taxiNumber.size() >= 1 && data.taxiNumber.size() <= 20 &&
+             isOptionalString(data, 'vehicleModel', 50) &&
+             isOptionalString(data, 'preferredZone', 50) &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             isOptionalString(data, 'adminNote', 250) &&
+             data.hasCin is bool &&
+             data.hasProCard is bool &&
+             data.hasTrustLicense is bool &&
+             isValidTimestamp(data.submittedAt) &&
+             (!('reviewedAt' in data) || isValidTimestamp(data.reviewedAt)) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDriverDocImage(data, docType) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.docType == docType &&
+             docType in ['cin', 'proCard', 'trustLicense'] &&
+             data.imageBase64 is string && data.imageBase64.size() >= 100 && data.imageBase64.size() <= 650000 &&
+             data.mimeType == 'image/jpeg' &&
              isValidTimestamp(data.updatedAt);
     }
 
@@ -223,7 +286,9 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'passengerId', 'passengerName', 'pickupArea', 'dropoffArea',
                          'pickupKey', 'dropoffKey', 'taxiType', 'passengersCount',
-                         'offeredFareDh', 'distanceKm', 'note', 'status', 'createdAt', 'updatedAt'
+                         'offeredFareDh', 'distanceKm', 'note', 'status',
+                         'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        isValidRideRequest(incoming());
 
@@ -253,8 +318,9 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
                           ])) ||
-                         // Action 4: Driver instantly accepts an OPEN ride at passenger's offered fare
+                         // Action 4: Approved driver instantly accepts an OPEN ride at passenger's offered fare
                          (existing().status == 'OPEN' &&
+                          isApprovedDriver(request.auth.uid) &&
                           incoming().status == 'ACCEPTED' &&
                           incoming().assignedDriverId == request.auth.uid &&
                           incoming().agreedFareDh == existing().offeredFareDh &&
@@ -289,6 +355,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(bidId) &&
+                       isApprovedDriver(request.auth.uid) &&
                        bidId == (incoming().rideId + '_' + request.auth.uid) &&
                        incoming().driverId == request.auth.uid &&
                        incoming().status == 'PENDING' &&
@@ -311,14 +378,15 @@ service cloud.firestore {
                        incoming().rideId == existing().rideId &&
                        incoming().passengerId == existing().passengerId &&
                        incoming().driverId == existing().driverId &&
-                       incoming().createdAt == existing().createdAt &&
-                       existing().status == 'PENDING' && (
-                         // Driver updates counter-offer amount/ETA or withdraws
+                       incoming().createdAt == existing().createdAt && (
+                         // Driver updates counter-offer amount/ETA, withdraws, or re-submits after withdrawing
                          (existing().driverId == request.auth.uid &&
+                          existing().status in ['PENDING', 'WITHDRAWN'] &&
                           incoming().status in ['PENDING', 'WITHDRAWN'] &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['bidFareDh', 'etaMinutes', 'status', 'updatedAt'])) ||
                          // Passenger accepts or rejects a pending bid
                          (existing().passengerId == request.auth.uid &&
+                          existing().status == 'PENDING' &&
                           incoming().status in ['ACCEPTED', 'REJECTED'] &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
                        );
@@ -327,6 +395,108 @@ service cloud.firestore {
                        isValidId(bidId) &&
                        existing().driverId == request.auth.uid &&
                        existing().status in ['PENDING', 'WITHDRAWN'];
+    }
+
+    // ─── /onlineDrivers/{driverId} ───────────────────────────────────────────
+    // Non-PII public presence directory so passengers can see live online drivers in Nador
+    match /onlineDrivers/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId);
+      allow list: if isSignedIn() && resource.data.online == true;
+
+      allow create: if isOwner(driverId) &&
+                       isValidId(driverId) &&
+                       isApprovedDriver(request.auth.uid) &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'driverId', 'displayName', 'taxiType', 'zoneKey', 'online', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'driverId', 'displayName', 'taxiType', 'taxiNumber',
+                         'vehicleModel', 'preferredZone', 'zoneKey', 'online',
+                         'lat', 'lng', 'updatedAt'
+                       ]) &&
+                       isValidOnlineDriver(incoming());
+
+      allow update: if isOwner(driverId) &&
+                       isValidId(driverId) &&
+                       isApprovedDriver(request.auth.uid) &&
+                       isValidOnlineDriver(incoming()) &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'taxiType', 'taxiNumber', 'vehicleModel',
+                         'preferredZone', 'zoneKey', 'online', 'lat', 'lng', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(driverId) && isValidId(driverId);
+    }
+
+    // ─── /driverApplications/{driverId} ──────────────────────────────────────
+    // Driver verification requests containing taxi number & document status.
+    // Strictly readable by the applicant driver or the verified app admin.
+    match /driverApplications/{driverId} {
+      allow get: if (isOwner(driverId) || isAdmin()) && isValidId(driverId);
+      allow list: if isAdmin();
+
+      allow create: if isOwner(driverId) &&
+                       isValidId(driverId) &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       !('reviewedAt' in incoming()) &&
+                       !('adminNote' in incoming()) &&
+                       incoming().keys().hasAll([
+                         'driverId', 'displayName', 'taxiType', 'taxiNumber',
+                         'status', 'hasCin', 'hasProCard', 'hasTrustLicense',
+                         'submittedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'driverId', 'displayName', 'phone', 'email', 'taxiType',
+                         'taxiNumber', 'vehicleModel', 'preferredZone', 'status',
+                         'hasCin', 'hasProCard', 'hasTrustLicense',
+                         'submittedAt', 'updatedAt'
+                       ]) &&
+                       isValidDriverApplication(incoming());
+
+      allow update: if isValidId(driverId) &&
+                       isValidDriverApplication(incoming()) &&
+                       incoming().driverId == existing().driverId && (
+                         // Driver updates details/docs and resubmits as PENDING (never self-approves)
+                         (isOwner(driverId) &&
+                          existing().status in ['PENDING', 'REJECTED'] &&
+                          incoming().status == 'PENDING' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'displayName', 'phone', 'email', 'taxiType', 'taxiNumber',
+                            'vehicleModel', 'preferredZone', 'status',
+                            'hasCin', 'hasProCard', 'hasTrustLicense',
+                            'submittedAt', 'updatedAt'
+                          ])) ||
+                         // Verified admin approves or rejects the driver application
+                         (isAdmin() &&
+                          incoming().status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'adminNote', 'reviewedAt', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if (isOwner(driverId) || isAdmin()) && isValidId(driverId);
+
+      // Private Base64-compressed document images (CIN, Pro Card, Trust License)
+      // Accessible strictly to the owning driver and the verified app admin.
+      match /docs/{docType} {
+        allow get: if (isOwner(driverId) || isAdmin()) &&
+                      isValidId(driverId) &&
+                      docType in ['cin', 'proCard', 'trustLicense'];
+        allow list: if isOwner(driverId) || isAdmin();
+
+        allow create, update: if isOwner(driverId) &&
+                                 isValidId(driverId) &&
+                                 docType in ['cin', 'proCard', 'trustLicense'] &&
+                                 incoming().driverId == request.auth.uid &&
+                                 incoming().keys().hasAll(['driverId', 'docType', 'imageBase64', 'mimeType', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['driverId', 'docType', 'imageBase64', 'mimeType', 'updatedAt']) &&
+                                 isValidDriverDocImage(incoming(), docType);
+
+        allow delete: if (isOwner(driverId) || isAdmin()) && isValidId(driverId);
+      }
     }
   }
 }

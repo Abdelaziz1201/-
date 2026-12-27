@@ -11,31 +11,49 @@ data class NadorLandmark(
     val zoneType: String, // "CITY" or "SUBURB"
     // Normalized coordinates on our stylized Nador & Marchica Lagoon map canvas
     val mapX: Float,
-    val mapY: Float
+    val mapY: Float,
+    val lat: Double,
+    val lng: Double
 )
 
 object NadorLocations {
     val all: List<NadorLandmark> = listOf(
-        NadorLandmark("CENTRE", "ساحة التحرير (وسط المدينة)", "وسط المدينة", "CITY", 0.44f, 0.46f),
-        NadorLandmark("CORNICHE", "كورنيش الناظور (سيدي علي)", "الكورنيش", "CITY", 0.57f, 0.42f),
-        NadorLandmark("OULED_MIMOUN", "سوق أولاد ميمون", "أولاد ميمون", "CITY", 0.36f, 0.42f),
-        NadorLandmark("HAY_EL_MATAR", "حي المطار", "حي المطار", "CITY", 0.42f, 0.31f),
-        NadorLandmark("GARE_ONCF", "محطة القطار (الناظور المدينة)", "محطة القطار", "CITY", 0.49f, 0.56f),
-        NadorLandmark("GARE_ROUTIERE", "المحطة الطرقية", "المحطة الطرقية", "CITY", 0.34f, 0.56f),
-        NadorLandmark("HOPITAL_HASSANI", "المستشفى الإقليمي الحسني", "المستشفى", "CITY", 0.39f, 0.64f),
-        NadorLandmark("HAY_IDARI", "الحي الإداري", "الحي الإداري", "CITY", 0.48f, 0.38f),
-        NadorLandmark("MARJANE", "مرجان الناظور", "مرجان", "CITY", 0.55f, 0.63f),
-        NadorLandmark("BENI_ANSAR", "بني أنصار (الميناء)", "بني أنصار", "SUBURB", 0.46f, 0.14f),
-        NadorLandmark("ATAALAYOUN", "أطلايون (مارتشيكا ميد)", "أطلايون", "SUBURB", 0.72f, 0.28f),
-        NadorLandmark("ZEGHANGHANE", "أزغنغان", "أزغنغان", "SUBURB", 0.17f, 0.44f),
-        NadorLandmark("BOUARG", "بوعرك", "بوعرك", "SUBURB", 0.68f, 0.72f),
-        NadorLandmark("SELOUANE", "سلوان (الكلية)", "سلوان", "SUBURB", 0.42f, 0.80f),
-        NadorLandmark("AAROUIT_AIRPORT", "مطار الناظور العروي", "مطار العروي", "SUBURB", 0.28f, 0.90f)
+        NadorLandmark("CENTRE", "ساحة التحرير (وسط المدينة)", "وسط المدينة", "CITY", 0.44f, 0.46f, 35.1681, -2.9335),
+        NadorLandmark("CORNICHE", "كورنيش الناظور (سيدي علي)", "الكورنيش", "CITY", 0.57f, 0.42f, 35.1743, -2.9225),
+        NadorLandmark("OULED_MIMOUN", "سوق أولاد ميمون", "أولاد ميمون", "CITY", 0.36f, 0.42f, 35.1712, -2.9428),
+        NadorLandmark("HAY_EL_MATAR", "حي المطار", "حي المطار", "CITY", 0.42f, 0.31f, 35.1765, -2.9325),
+        NadorLandmark("GARE_ONCF", "محطة القطار (الناظور المدينة)", "محطة القطار", "CITY", 0.49f, 0.56f, 35.1610, -2.9288),
+        NadorLandmark("GARE_ROUTIERE", "المحطة الطرقية", "المحطة الطرقية", "CITY", 0.34f, 0.56f, 35.1642, -2.9420),
+        NadorLandmark("HOPITAL_HASSANI", "المستشفى الإقليمي الحسني", "المستشفى", "CITY", 0.39f, 0.64f, 35.1560, -2.9378),
+        NadorLandmark("HAY_IDARI", "الحي الإداري", "الحي الإداري", "CITY", 0.48f, 0.38f, 35.1740, -2.9310),
+        NadorLandmark("MARJANE", "مرجان الناظور", "مرجان", "CITY", 0.55f, 0.63f, 35.1558, -2.9189),
+        NadorLandmark("BENI_ANSAR", "بني أنصار (الميناء)", "بني أنصار", "SUBURB", 0.46f, 0.14f, 35.2577, -2.9355),
+        NadorLandmark("ATAALAYOUN", "أطلايون (مارتشيكا ميد)", "أطلايون", "SUBURB", 0.72f, 0.28f, 35.2055, -2.8645),
+        NadorLandmark("ZEGHANGHANE", "أزغنغان", "أزغنغان", "SUBURB", 0.17f, 0.44f, 35.1565, -3.0010),
+        NadorLandmark("BOUARG", "بوعرك", "بوعرك", "SUBURB", 0.68f, 0.72f, 35.0985, -2.8635),
+        NadorLandmark("SELOUANE", "سلوان (الكلية)", "سلوان", "SUBURB", 0.42f, 0.80f, 35.0750, -2.9420),
+        NadorLandmark("AAROUIT_AIRPORT", "مطار الناظور العروي", "مطار العروي", "SUBURB", 0.28f, 0.90f, 34.9888, -3.0282)
     )
 
     private val byKey: Map<String, NadorLandmark> = all.associateBy { it.key }
 
     fun find(key: String): NadorLandmark? = byKey[key]
+
+    fun matchByQuery(query: String): NadorLandmark? {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return null
+        return all.firstOrNull { lm ->
+            lm.nameAr.lowercase().contains(q) || lm.shortNameAr.lowercase().contains(q)
+        }
+    }
+
+    fun nearestLandmark(lat: Double, lng: Double): NadorLandmark {
+        return all.minByOrNull { lm ->
+            val dLat = lm.lat - lat
+            val dLng = lm.lng - lng
+            dLat * dLat + dLng * dLng
+        } ?: all.first()
+    }
 
     fun estimateDistanceKm(fromKey: String, toKey: String): Double {
         if (fromKey == toKey) return 0.5
@@ -87,4 +105,17 @@ object NadorLocations {
         "بوعرك وأطلايون",
         "مطار الناظور العروي"
     )
+
+    fun zoneKeyFor(preferredZone: String): String = when {
+        preferredZone.contains("بني أنصار") -> "BENI_ANSAR"
+        preferredZone.contains("أولاد ميمون") -> "OULED_MIMOUN"
+        preferredZone.contains("المطار") && !preferredZone.contains("العروي") -> "HAY_EL_MATAR"
+        preferredZone.contains("سلوان") -> "SELOUANE"
+        preferredZone.contains("أزغنغان") -> "ZEGHANGHANE"
+        preferredZone.contains("بوعرك") -> "BOUARG"
+        preferredZone.contains("أطلايون") -> "ATAALAYOUN"
+        preferredZone.contains("العروي") -> "AAROUIT_AIRPORT"
+        preferredZone.contains("الكورنيش") && !preferredZone.contains("وسط المدينة") -> "CORNICHE"
+        else -> "CENTRE"
+    }
 }

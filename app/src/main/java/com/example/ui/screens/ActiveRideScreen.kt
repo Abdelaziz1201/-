@@ -50,7 +50,9 @@ import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
-import com.example.ui.components.NadorRadarMap
+import com.example.location.GeoPoint
+import com.example.ui.components.FocusedRoutePoints
+import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.RouteTimeline
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
@@ -62,6 +64,9 @@ fun ActiveRideScreen(
     passengerRidesState: UiState<List<RideRequest>>,
     driverBidsState: UiState<List<RideBid>>,
     isBusy: Boolean,
+    userLocation: GeoPoint? = null,
+    onLocationDetected: (GeoPoint) -> Unit = {},
+    onLocationMessage: (String) -> Unit = {},
     onUpdateRideStatus: (String, RideStatus) -> Unit,
     onWithdrawBid: (RideBid) -> Unit,
     onGoToRadar: () -> Unit
@@ -120,14 +125,26 @@ fun ActiveRideScreen(
             val agreedFare = if (activeRide.agreedFareDh > 0L) activeRide.agreedFareDh else activeRide.offeredFareDh
 
             item {
-                NadorRadarMap(
+                NadorGoogleMap(
                     rides = emptyList(),
                     selectedRideId = null,
                     onRidePinClick = {},
-                    focusedRoute = activeRide.pickupKey to activeRide.dropoffKey,
+                    focusedRoute = FocusedRoutePoints(
+                        pickupKey = activeRide.pickupKey,
+                        dropoffKey = activeRide.dropoffKey,
+                        pickupLabel = activeRide.pickupArea,
+                        dropoffLabel = activeRide.dropoffArea,
+                        pickupLat = activeRide.pickupLat,
+                        pickupLng = activeRide.pickupLng,
+                        dropoffLat = activeRide.dropoffLat,
+                        dropoffLng = activeRide.dropoffLng
+                    ),
+                    userLocation = userLocation,
+                    onLocationDetected = onLocationDetected,
+                    onLocationError = onLocationMessage,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(240.dp)
                 )
             }
 

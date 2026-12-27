@@ -29,7 +29,8 @@ data class TaxiBrandColors(
     val mapWaterDeep: Color,
     val mapRoad: Color,
     val mapMajorRoad: Color,
-    val mapPark: Color
+    val mapPark: Color,
+    val emeraldOnline: Color
 )
 
 private val LightBrandColors = TaxiBrandColors(
@@ -46,7 +47,8 @@ private val LightBrandColors = TaxiBrandColors(
     mapWaterDeep = MapWaterDeepLight,
     mapRoad = MapRoadLight,
     mapMajorRoad = MapMajorRoadLight,
-    mapPark = MapParkLight
+    mapPark = MapParkLight,
+    emeraldOnline = Color(0xFF059669)
 )
 
 private val DarkBrandColors = TaxiBrandColors(
@@ -63,7 +65,8 @@ private val DarkBrandColors = TaxiBrandColors(
     mapWaterDeep = MapWaterDeepDark,
     mapRoad = MapRoadDark,
     mapMajorRoad = MapMajorRoadDark,
-    mapPark = MapParkDark
+    mapPark = MapParkDark,
+    emeraldOnline = Color(0xFF10B981)
 )
 
 val LocalTaxiBrandColors = staticCompositionLocalOf { DarkBrandColors }

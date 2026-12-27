@@ -59,6 +59,34 @@ enum class BidStatus(val labelAr: String) {
     }
 }
 
+enum class DriverApprovalStatus(val labelAr: String) {
+    PENDING("قيد مراجعة الإدارة"),
+    APPROVED("معتمد ونشط"),
+    REJECTED("مرفوض — يحتاج تعديل");
+
+    companion object {
+        fun safeValueOf(raw: String?): DriverApprovalStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+enum class DriverDocType(val key: String, val labelAr: String, val hintAr: String) {
+    CIN("cin", "البطاقة الوطنية (CIN)", "صورة واضحة للبطاقة الوطنية للتعريف"),
+    PRO_CARD("proCard", "بطاقة السائق المهني", "صورة بطاقة السائق المهني سارية المفعول"),
+    TRUST_LICENSE("trustLicense", "رخصة الثقة", "صورة رخصة الثقة الخاصة بسياقة الطاكسي");
+
+    companion object {
+        fun fromKey(key: String): DriverDocType? = entries.firstOrNull { it.key == key }
+    }
+}
+
+object AdminConfig {
+    const val ADMIN_EMAIL = "abdelazizsekali93@gmail.com"
+
+    fun isAdmin(email: String, isEmailVerified: Boolean): Boolean =
+        isEmailVerified && email.trim().equals(ADMIN_EMAIL, ignoreCase = true)
+}
+
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
@@ -128,6 +156,10 @@ data class RideRequest(
     val assignedDriverName: String = "",
     val assignedTaxiNumber: String = "",
     val agreedFareDh: Long = 0L,
+    val pickupLat: Double? = null,
+    val pickupLng: Double? = null,
+    val dropoffLat: Double? = null,
+    val dropoffLng: Double? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -147,6 +179,56 @@ data class RideBid(
     val etaMinutes: Long = 4L,
     val status: String = BidStatus.PENDING.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OnlineDriver(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val displayName: String = "",
+    val taxiType: String = TaxiType.PETIT.name,
+    val taxiNumber: String = "",
+    val vehicleModel: String = "",
+    val preferredZone: String = "وسط المدينة والكورنيش",
+    val zoneKey: String = "CENTRE",
+    val online: Boolean = true,
+    val lat: Double? = null,
+    val lng: Double? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DriverApplication(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val displayName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val taxiType: String = TaxiType.PETIT.name,
+    val taxiNumber: String = "",
+    val vehicleModel: String = "",
+    val preferredZone: String = "وسط المدينة والكورنيش",
+    val status: String = DriverApprovalStatus.PENDING.name,
+    val adminNote: String = "",
+    val hasCin: Boolean = false,
+    val hasProCard: Boolean = false,
+    val hasTrustLicense: Boolean = false,
+    @ServerTimestamp val submittedAt: Timestamp? = null,
+    @ServerTimestamp val reviewedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DriverDocImage(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val docType: String = "",
+    val imageBase64: String = "",
+    val mimeType: String = "image/jpeg",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

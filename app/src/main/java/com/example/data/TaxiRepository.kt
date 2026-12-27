@@ -48,45 +48,328 @@ class TaxiRepository(
                 throw error
             }
 
-    suspend fun ensureUserProfile(
+    fun observeOnlineDrivers(userId: String): Flow<List<OnlineDriver>> =
+        db.collection("onlineDrivers")
+            .whereEqualTo("online", true)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(OnlineDriver::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.LIST, "onlineDrivers?online=true")
+                throw error
+            }
+
+    // ─── Driver Verification & Admin Approval ───────────────────────────────
+
+    fun observeMyDriverApplication(userId: String): Flow<DriverApplication?> =
+        db.collection("driverApplications").document(userId)
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) null
+                else snapshot.toObject(DriverApplication::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.GET, "driverApplications/$userId")
+                throw error
+            }
+
+    fun observeAllDriverApplications(adminUid: String): Flow<List<DriverApplication>> =
+        db.collection("driverApplications")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(DriverApplication::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(
+                        compareBy<DriverApplication> {
+                            when (DriverApprovalStatus.safeValueOf(it.status)) {
+                                DriverApprovalStatus.PENDING -> 0
+                                DriverApprovalStatus.REJECTED -> 1
+                                DriverApprovalStatus.APPROVED -> 2
+                            }
+                        }.thenByDescending { it.submittedAt?.toDate()?.time ?: 0L }
+                    )
+            }
+            .catch { error ->
+                logStreamErrorIfActive(adminUid, error, OperationType.LIST, "driverApplications")
+                throw error
+            }
+
+    suspend fun fetchDriverDocImages(driverId: String): Result<Map<DriverDocType, String>> {
+        var docPath = "driverApplications/$driverId/docs"
+        return try {
+            requireUserId()
+            val snapshot = db.collection("driverApplications")
+                .document(driverId)
+                .collection("docs")
+                .get()
+                .await()
+            val result = mutableMapOf<DriverDocType, String>()
+            snapshot.documents.forEach { doc ->
+                val type = DriverDocType.fromKey(doc.id) ?: return@forEach
+                val base64 = doc.getString("imageBase64").orEmpty()
+                if (base64.isNotBlank()) result[type] = base64
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitDriverApplication(
         displayName: String,
-        email: String
+        phone: String,
+        email: String,
+        taxiType: TaxiType,
+        taxiNumber: String,
+        vehicleModel: String,
+        preferredZone: String,
+        cinBase64: String?,
+        proCardBase64: String?,
+        trustLicenseBase64: String?,
+        existingApp: DriverApplication?
+    ): Result<Unit> {
+        var docPath = "driverApplications/unknown"
+        return try {
+            val uid = requireUserId()
+            val safeTaxiNumber = taxiNumber.trim().take(20)
+            require(safeTaxiNumber.isNotEmpty()) { "يرجى إدخال رقم سيارة الأجرة" }
+            val safeName = displayName.trim().ifBlank { "سائق طاكسي" }.take(60)
+            val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
+            val safeVehicle = vehicleModel.trim().ifBlank { "Dacia Logan" }.take(50)
+
+            val appRef = db.collection("driverApplications").document(uid)
+            docPath = appRef.path
+
+            val hasCin = !cinBase64.isNullOrBlank() || (existingApp?.hasCin == true)
+            val hasProCard = !proCardBase64.isNullOrBlank() || (existingApp?.hasProCard == true)
+            val hasTrustLicense = !trustLicenseBase64.isNullOrBlank() || (existingApp?.hasTrustLicense == true)
+
+            val batch = db.batch()
+            val appPayload = mutableMapOf<String, Any>(
+                "driverId" to uid,
+                "displayName" to safeName,
+                "taxiType" to taxiType.name,
+                "taxiNumber" to safeTaxiNumber,
+                "vehicleModel" to safeVehicle,
+                "preferredZone" to safeZone,
+                "status" to DriverApprovalStatus.PENDING.name,
+                "hasCin" to hasCin,
+                "hasProCard" to hasProCard,
+                "hasTrustLicense" to hasTrustLicense,
+                "submittedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (phone.isNotBlank()) appPayload["phone"] = phone.trim().take(24)
+            if (email.isNotBlank()) appPayload["email"] = email.trim().take(120)
+
+            if (existingApp == null) {
+                batch.set(appRef, appPayload)
+            } else {
+                batch.update(appRef, appPayload)
+            }
+
+            // Write each newly captured document image into its own owner+admin-only subdocument
+            mapOf(
+                DriverDocType.CIN to cinBase64,
+                DriverDocType.PRO_CARD to proCardBase64,
+                DriverDocType.TRUST_LICENSE to trustLicenseBase64
+            ).forEach { (docType, base64) ->
+                if (!base64.isNullOrBlank()) {
+                    val docRef = appRef.collection("docs").document(docType.key)
+                    batch.set(
+                        docRef,
+                        mapOf(
+                            "driverId" to uid,
+                            "docType" to docType.key,
+                            "imageBase64" to base64,
+                            "mimeType" to "image/jpeg",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            // Keep user's profile updated & offline while awaiting admin review
+            val userRef = db.collection("users").document(uid)
+            val userSnap = userRef.get().await()
+            if (userSnap.exists()) {
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "displayName" to safeName,
+                        "role" to UserRole.DRIVER.name,
+                        "taxiType" to taxiType.name,
+                        "taxiNumber" to safeTaxiNumber,
+                        "vehicleModel" to safeVehicle,
+                        "preferredZone" to safeZone,
+                        "online" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            // Remove from live onlineDrivers until approved by admin
+            batch.delete(db.collection("onlineDrivers").document(uid))
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewDriverApplication(
+        driverId: String,
+        decision: DriverApprovalStatus,
+        adminNote: String
+    ): Result<Unit> {
+        var docPath = "driverApplications/$driverId"
+        return try {
+            requireUserId()
+            require(driverId.isNotBlank())
+            val ref = db.collection("driverApplications").document(driverId)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "status" to decision.name,
+                    "adminNote" to adminNote.trim().take(250),
+                    "reviewedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createConfirmedProfile(
+        displayName: String,
+        email: String,
+        phone: String,
+        role: UserRole,
+        taxiType: TaxiType,
+        taxiNumber: String,
+        vehicleModel: String,
+        preferredZone: String,
+        isAdminAccount: Boolean = false,
+        cinBase64: String? = null,
+        proCardBase64: String? = null,
+        trustLicenseBase64: String? = null
     ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
             val uid = requireUserId()
-            val ref = db.collection("users").document(uid)
-            docPath = ref.path
-            val existingSnap = ref.get().await()
-            if (!existingSnap.exists()) {
-                val safeName = displayName.trim().ifBlank { "سائق طاكسي" }.take(60)
-                val payload = mapOf(
+            val safeName = displayName.trim().ifBlank {
+                if (role == UserRole.DRIVER) "سائق طاكسي" else "راكب"
+            }.take(60)
+            val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
+            val safeTaxiNumber = taxiNumber.trim().take(20)
+            val safeVehicle = vehicleModel.trim().ifBlank {
+                if (role == UserRole.DRIVER) "Dacia Logan" else ""
+            }.take(50)
+            val userRef = db.collection("users").document(uid)
+            val piiRef = userRef.collection("private").document("info")
+            val presenceRef = db.collection("onlineDrivers").document(uid)
+            docPath = userRef.path
+
+            // New drivers are NOT auto-approved (only the verified admin can bypass for testing)
+            val autoOnline = role == UserRole.DRIVER && isAdminAccount
+
+            val batch = db.batch()
+            batch.set(
+                userRef,
+                mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
-                    "role" to UserRole.DRIVER.name,
-                    "taxiType" to TaxiType.PETIT.name,
-                    "taxiNumber" to "",
+                    "role" to role.name,
+                    "taxiType" to taxiType.name,
+                    "taxiNumber" to safeTaxiNumber,
                     "licenseNumber" to "",
-                    "vehicleModel" to "Dacia Logan",
-                    "preferredZone" to NadorLocations.operatingZones.first(),
-                    "online" to true,
+                    "vehicleModel" to safeVehicle,
+                    "preferredZone" to safeZone,
+                    "online" to autoOnline,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                ref.set(payload).await()
-            }
-            val piiRef = ref.collection("private").document("info")
-            val piiSnap = piiRef.get().await()
-            if (!piiSnap.exists()) {
-                val piiPayload = mapOf(
+            )
+            batch.set(
+                piiRef,
+                mapOf(
                     "userId" to uid,
                     "email" to email.trim().take(120),
-                    "phone" to "",
+                    "phone" to phone.trim().take(24),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                piiRef.set(piiPayload).await()
+            )
+
+            if (role == UserRole.DRIVER && !isAdminAccount && safeTaxiNumber.isNotEmpty()) {
+                val appRef = db.collection("driverApplications").document(uid)
+                val appPayload = mutableMapOf<String, Any>(
+                    "driverId" to uid,
+                    "displayName" to safeName,
+                    "taxiType" to taxiType.name,
+                    "taxiNumber" to safeTaxiNumber,
+                    "vehicleModel" to safeVehicle,
+                    "preferredZone" to safeZone,
+                    "status" to DriverApprovalStatus.PENDING.name,
+                    "hasCin" to !cinBase64.isNullOrBlank(),
+                    "hasProCard" to !proCardBase64.isNullOrBlank(),
+                    "hasTrustLicense" to !trustLicenseBase64.isNullOrBlank(),
+                    "submittedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (phone.isNotBlank()) appPayload["phone"] = phone.trim().take(24)
+                if (email.isNotBlank()) appPayload["email"] = email.trim().take(120)
+                batch.set(appRef, appPayload)
+
+                mapOf(
+                    DriverDocType.CIN to cinBase64,
+                    DriverDocType.PRO_CARD to proCardBase64,
+                    DriverDocType.TRUST_LICENSE to trustLicenseBase64
+                ).forEach { (docType, base64) ->
+                    if (!base64.isNullOrBlank()) {
+                        batch.set(
+                            appRef.collection("docs").document(docType.key),
+                            mapOf(
+                                "driverId" to uid,
+                                "docType" to docType.key,
+                                "imageBase64" to base64,
+                                "mimeType" to "image/jpeg",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
             }
+
+            if (autoOnline) {
+                batch.set(
+                    presenceRef,
+                    buildOnlineDriverPayload(
+                        uid = uid,
+                        displayName = safeName,
+                        taxiType = taxiType,
+                        taxiNumber = safeTaxiNumber,
+                        vehicleModel = safeVehicle.ifBlank { "Dacia Logan" },
+                        preferredZone = safeZone,
+                        online = true
+                    )
+                )
+            } else {
+                batch.delete(presenceRef)
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -94,6 +377,94 @@ class TaxiRepository(
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
+    }
+
+    suspend fun syncOnlineDriverPresence(profile: UserProfile, canGoOnline: Boolean): Result<Unit> {
+        var docPath = "onlineDrivers/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("onlineDrivers").document(uid)
+            docPath = ref.path
+            val isDriverOnline = canGoOnline && UserRole.safeValueOf(profile.role) == UserRole.DRIVER && profile.online
+            if (isDriverOnline) {
+                ref.set(
+                    buildOnlineDriverPayload(
+                        uid = uid,
+                        displayName = profile.displayName.ifBlank { "سائق طاكسي" },
+                        taxiType = TaxiType.safeValueOf(profile.taxiType),
+                        taxiNumber = profile.taxiNumber,
+                        vehicleModel = profile.vehicleModel,
+                        preferredZone = profile.preferredZone.ifBlank { NadorLocations.operatingZones.first() },
+                        online = true
+                    )
+                ).await()
+            } else {
+                ref.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOnlineDriverLocation(lat: Double, lng: Double): Result<Unit> {
+        var docPath = "onlineDrivers/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("onlineDrivers").document(uid)
+            docPath = ref.path
+            val safeLat = lat.coerceIn(-90.0, 90.0)
+            val safeLng = lng.coerceIn(-180.0, 180.0)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "lat" to safeLat,
+                        "lng" to safeLng,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun buildOnlineDriverPayload(
+        uid: String,
+        displayName: String,
+        taxiType: TaxiType,
+        taxiNumber: String,
+        vehicleModel: String,
+        preferredZone: String,
+        online: Boolean,
+        lat: Double? = null,
+        lng: Double? = null
+    ): Map<String, Any> {
+        val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
+        val payload = mutableMapOf<String, Any>(
+            "driverId" to uid,
+            "displayName" to displayName.trim().ifBlank { "سائق طاكسي" }.take(60),
+            "taxiType" to taxiType.name,
+            "taxiNumber" to taxiNumber.trim().take(20),
+            "vehicleModel" to vehicleModel.trim().take(50),
+            "preferredZone" to safeZone,
+            "zoneKey" to NadorLocations.zoneKeyFor(safeZone),
+            "online" to online,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (lat != null && lng != null) {
+            payload["lat"] = lat.coerceIn(-90.0, 90.0)
+            payload["lng"] = lng.coerceIn(-180.0, 180.0)
+        }
+        return payload
     }
 
     suspend fun updateProfile(
@@ -104,27 +475,72 @@ class TaxiRepository(
         licenseNumber: String,
         vehicleModel: String,
         preferredZone: String,
-        online: Boolean
+        online: Boolean,
+        canGoOnline: Boolean = false
     ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid)
+            val presenceRef = db.collection("onlineDrivers").document(uid)
             docPath = ref.path
-            val safeName = displayName.trim().ifBlank { "سائق طاكسي" }.take(60)
-            ref.update(
-                mapOf(
-                    "displayName" to safeName,
-                    "role" to role.name,
-                    "taxiType" to taxiType.name,
-                    "taxiNumber" to taxiNumber.trim().take(20),
-                    "licenseNumber" to licenseNumber.trim().take(30),
-                    "vehicleModel" to vehicleModel.trim().take(50),
-                    "preferredZone" to preferredZone.trim().take(50),
-                    "online" to online,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val safeName = displayName.trim().ifBlank {
+                if (role == UserRole.DRIVER) "سائق طاكسي" else "راكب"
+            }.take(60)
+            val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
+            val effectiveOnline = role == UserRole.DRIVER && online && canGoOnline
+            val snap = ref.get().await()
+            val batch = db.batch()
+            if (snap.exists()) {
+                batch.update(
+                    ref,
+                    mapOf(
+                        "displayName" to safeName,
+                        "role" to role.name,
+                        "taxiType" to taxiType.name,
+                        "taxiNumber" to taxiNumber.trim().take(20),
+                        "licenseNumber" to licenseNumber.trim().take(30),
+                        "vehicleModel" to vehicleModel.trim().take(50),
+                        "preferredZone" to safeZone,
+                        "online" to effectiveOnline,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            } else {
+                batch.set(
+                    ref,
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "role" to role.name,
+                        "taxiType" to taxiType.name,
+                        "taxiNumber" to taxiNumber.trim().take(20),
+                        "licenseNumber" to licenseNumber.trim().take(30),
+                        "vehicleModel" to vehicleModel.trim().take(50),
+                        "preferredZone" to safeZone,
+                        "online" to effectiveOnline,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (effectiveOnline) {
+                batch.set(
+                    presenceRef,
+                    buildOnlineDriverPayload(
+                        uid = uid,
+                        displayName = safeName,
+                        taxiType = taxiType,
+                        taxiNumber = taxiNumber,
+                        vehicleModel = vehicleModel,
+                        preferredZone = safeZone,
+                        online = true
+                    )
+                )
+            } else {
+                batch.delete(presenceRef)
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -134,18 +550,43 @@ class TaxiRepository(
         }
     }
 
-    suspend fun setOnlineStatus(online: Boolean): Result<Unit> {
+    suspend fun setOnlineStatus(
+        online: Boolean,
+        currentProfile: UserProfile,
+        canGoOnline: Boolean = false
+    ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid)
+            val presenceRef = db.collection("onlineDrivers").document(uid)
             docPath = ref.path
-            ref.update(
+            val effectiveOnline = online && canGoOnline && UserRole.safeValueOf(currentProfile.role) == UserRole.DRIVER
+            val batch = db.batch()
+            batch.update(
+                ref,
                 mapOf(
-                    "online" to online,
+                    "online" to effectiveOnline,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            if (effectiveOnline) {
+                batch.set(
+                    presenceRef,
+                    buildOnlineDriverPayload(
+                        uid = uid,
+                        displayName = currentProfile.displayName.ifBlank { "سائق طاكسي" },
+                        taxiType = TaxiType.safeValueOf(currentProfile.taxiType),
+                        taxiNumber = currentProfile.taxiNumber,
+                        vehicleModel = currentProfile.vehicleModel,
+                        preferredZone = currentProfile.preferredZone,
+                        online = true
+                    )
+                )
+            } else {
+                batch.delete(presenceRef)
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -155,18 +596,44 @@ class TaxiRepository(
         }
     }
 
-    suspend fun switchRole(role: UserRole): Result<Unit> {
+    suspend fun switchRole(
+        role: UserRole,
+        currentProfile: UserProfile,
+        canGoOnline: Boolean = false
+    ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid)
+            val presenceRef = db.collection("onlineDrivers").document(uid)
             docPath = ref.path
-            ref.update(
+            val batch = db.batch()
+            val effectiveOnline = role == UserRole.DRIVER && currentProfile.online && canGoOnline
+            batch.update(
+                ref,
                 mapOf(
                     "role" to role.name,
+                    "online" to effectiveOnline,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            if (effectiveOnline) {
+                batch.set(
+                    presenceRef,
+                    buildOnlineDriverPayload(
+                        uid = uid,
+                        displayName = currentProfile.displayName.ifBlank { "سائق طاكسي" },
+                        taxiType = TaxiType.safeValueOf(currentProfile.taxiType),
+                        taxiNumber = currentProfile.taxiNumber,
+                        vehicleModel = currentProfile.vehicleModel,
+                        preferredZone = currentProfile.preferredZone,
+                        online = true
+                    )
+                )
+            } else {
+                batch.delete(presenceRef)
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -327,8 +794,15 @@ class TaxiRepository(
 
     suspend fun createRideRequest(
         passengerName: String,
-        pickup: NadorLandmark,
-        dropoff: NadorLandmark,
+        pickupArea: String,
+        pickupKey: String,
+        pickupLat: Double?,
+        pickupLng: Double?,
+        dropoffArea: String,
+        dropoffKey: String,
+        dropoffLat: Double?,
+        dropoffLng: Double?,
+        distanceKm: Double,
         taxiType: TaxiType,
         passengersCount: Long,
         offeredFareDh: Long,
@@ -339,23 +813,30 @@ class TaxiRepository(
             val uid = requireUserId()
             val ref = db.collection("rideRequests").document()
             docPath = ref.path
-            val distance = NadorLocations.estimateDistanceKm(pickup.key, dropoff.key)
             val minFare = NadorLocations.minFareDh(taxiType).toLong()
             val payload = mutableMapOf<String, Any>(
                 "passengerId" to uid,
                 "passengerName" to passengerName.trim().ifBlank { "راكب" }.take(60),
-                "pickupArea" to pickup.nameAr.take(80),
-                "dropoffArea" to dropoff.nameAr.take(80),
-                "pickupKey" to pickup.key.take(40),
-                "dropoffKey" to dropoff.key.take(40),
+                "pickupArea" to pickupArea.trim().ifBlank { "الناظور" }.take(80),
+                "dropoffArea" to dropoffArea.trim().ifBlank { "وجهة في الناظور" }.take(80),
+                "pickupKey" to pickupKey.trim().ifBlank { "CENTRE" }.take(40),
+                "dropoffKey" to dropoffKey.trim().ifBlank { "CORNICHE" }.take(40),
                 "taxiType" to taxiType.name,
                 "passengersCount" to passengersCount.coerceIn(1L, 6L),
                 "offeredFareDh" to offeredFareDh.coerceIn(minFare, 2000L),
-                "distanceKm" to distance.coerceIn(0.1, 200.0),
+                "distanceKm" to distanceKm.coerceIn(0.1, 200.0),
                 "status" to RideStatus.OPEN.name,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (pickupLat != null && pickupLng != null) {
+                payload["pickupLat"] = pickupLat.coerceIn(-90.0, 90.0)
+                payload["pickupLng"] = pickupLng.coerceIn(-180.0, 180.0)
+            }
+            if (dropoffLat != null && dropoffLng != null) {
+                payload["dropoffLat"] = dropoffLat.coerceIn(-90.0, 90.0)
+                payload["dropoffLng"] = dropoffLng.coerceIn(-180.0, 180.0)
+            }
             if (note.isNotBlank()) {
                 payload["note"] = note.trim().take(200)
             }
@@ -407,7 +888,7 @@ class TaxiRepository(
                     "assignedDriverId" to uid,
                     "assignedDriverName" to driverProfile.displayName.trim().ifBlank { "سائق طاكسي" }.take(60),
                     "assignedTaxiNumber" to driverProfile.taxiNumber.trim().take(20),
-                    "agreedFareDh" to ride.offeredFareDh.coerceIn(5L, 2000L),
+                    "agreedFareDh" to ride.offeredFareDh,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -461,15 +942,15 @@ class TaxiRepository(
     // Aligned strictly with allow list: resource.data.passengerId == request.auth.uid
     fun observePassengerBidsForRide(passengerId: String, rideId: String): Flow<List<RideBid>> =
         db.collection("rideBids")
-            .whereEqualTo("rideId", rideId)
             .whereEqualTo("passengerId", passengerId)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(RideBid::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { it.rideId == rideId }
                     .sortedBy { it.bidFareDh }
             }
             .catch { error ->
-                logStreamErrorIfActive(passengerId, error, OperationType.LIST, "rideBids?rideId=$rideId")
+                logStreamErrorIfActive(passengerId, error, OperationType.LIST, "rideBids?passengerId=$passengerId")
                 throw error
             }
 

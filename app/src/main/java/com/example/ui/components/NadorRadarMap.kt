@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.NadorLocations
+import com.example.data.OnlineDriver
 import com.example.data.RideRequest
 import com.example.data.TaxiType
 import com.example.ui.theme.TaxiNadorThemeExtras
@@ -54,6 +55,8 @@ fun NadorRadarMap(
     selectedRideId: String?,
     onRidePinClick: (RideRequest) -> Unit,
     modifier: Modifier = Modifier,
+    onlineDrivers: List<OnlineDriver> = emptyList(),
+    showDriversMode: Boolean = false,
     focusedRoute: Pair<String, String>? = null,
     showWatermarkLabels: Boolean = true
 ) {
@@ -230,7 +233,7 @@ fun NadorRadarMap(
             }
 
             // Live Open Ride Pickup Pins (Driver Radar mode)
-            if (focusedRoute == null) {
+            if (focusedRoute == null && !showDriversMode) {
                 rides.take(8).forEachIndexed { idx, ride ->
                     val lm = NadorLocations.find(ride.pickupKey) ?: return@forEachIndexed
                     val isSelected = ride.id == selectedRide?.id
@@ -279,6 +282,41 @@ fun NadorRadarMap(
                 }
             }
 
+            // Live Online Driver Taxi Pins (Passenger Radar mode)
+            if (showDriversMode) {
+                onlineDrivers.take(10).forEachIndexed { idx, driver ->
+                    val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.find("CENTRE") ?: return@forEachIndexed
+                    val taxiType = TaxiType.safeValueOf(driver.taxiType)
+                    val jitterX = ((idx % 3) - 1) * 18
+                    val jitterY = ((idx / 3) - 1) * 14
+                    val pinColor = if (taxiType == TaxiType.PETIT) brand.petitRed else brand.grandTeal
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (lm.mapX * widthPx).roundToInt() - 28 + jitterX,
+                                    y = (lm.mapY * heightPx).roundToInt() - 28 + jitterY
+                                )
+                            }
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(pinColor)
+                            .border(2.dp, brand.emeraldOnline, CircleShape)
+                            .semantics {
+                                contentDescription = "سائق متصل ${driver.displayName} في ${driver.preferredZone}"
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalTaxi,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
             // Corner Legend pill
             Box(
                 modifier = Modifier
@@ -289,7 +327,11 @@ fun NadorRadarMap(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = if (focusedRoute != null) "مسار الرحلة • الناظور" else "رادار الناظور المباشر",
+                    text = when {
+                        focusedRoute != null -> "مسار الرحلة • الناظور"
+                        showDriversMode -> "سائقون متصلون الآن (${onlineDrivers.size})"
+                        else -> "رادار طلبات الناظور (${rides.size})"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = colorScheme.onSurface

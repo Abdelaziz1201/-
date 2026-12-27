@@ -66,6 +66,8 @@ fun ProfileScreen(
     profile: UserProfile?,
     privateInfo: PrivateUserInfo?,
     emailFallback: String,
+    isEmailVerified: Boolean = false,
+    driverApprovalStatus: com.example.data.DriverApprovalStatus? = null,
     isBusy: Boolean,
     onSaveProfile: (
         displayName: String,
@@ -162,6 +164,24 @@ fun ProfileScreen(
                                 text = emailFallback,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFDADAE0)
+                            )
+                        }
+                        Text(
+                            text = if (isEmailVerified) "✓ حساب Google موثّق" else "مسجّل بحساب Google",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = brand.emeraldOnline,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (role == UserRole.DRIVER && driverApprovalStatus != null) {
+                            Text(
+                                text = "حالة اعتماد السائق: ${driverApprovalStatus.labelAr}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (driverApprovalStatus) {
+                                    com.example.data.DriverApprovalStatus.APPROVED -> brand.emeraldOnline
+                                    com.example.data.DriverApprovalStatus.PENDING -> brand.amberWarm
+                                    com.example.data.DriverApprovalStatus.REJECTED -> Color(0xFFFFB4AB)
+                                },
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

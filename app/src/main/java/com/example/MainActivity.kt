@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.LocalTaxi
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Payments
@@ -55,13 +57,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOut
+import com.example.data.AdminConfig
+import com.example.data.DriverApprovalStatus
 import com.example.data.TaxiRepository
 import com.example.data.UiState
+import com.example.data.UserRole
 import com.example.ui.TaxiTab
 import com.example.ui.TaxiViewModel
 import com.example.ui.screens.ActiveRideScreen
+import com.example.ui.screens.AdminApprovalScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DriverVerificationScreen
 import com.example.ui.screens.EarningsScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RadarScreen
 import com.example.ui.theme.TaxiNadorTheme
@@ -95,14 +103,15 @@ private fun TaxiNadorAppRoot() {
     }
 
     val user = currentUser
-    if (user == null) {
+    if (user == null || user.isAnonymous) {
         AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
     } else {
         key(user.uid) {
             AuthenticatedTaxiApp(
                 currentUserId = user.uid,
                 displayName = user.displayName.orEmpty(),
-                email = user.email.orEmpty()
+                email = user.email.orEmpty(),
+                isEmailVerified = user.isEmailVerified
             )
         }
     }
@@ -112,12 +121,17 @@ private fun TaxiNadorAppRoot() {
 private fun AuthenticatedTaxiApp(
     currentUserId: String,
     displayName: String,
-    email: String
+    email: String,
+    isEmailVerified: Boolean
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val isAdmin = remember(email, isEmailVerified) {
+        AdminConfig.isAdmin(email, isEmailVerified)
+    }
 
     val viewModel: TaxiViewModel = viewModel(
         key = currentUserId,
@@ -132,7 +146,8 @@ private fun AuthenticatedTaxiApp(
                     repository = TaxiRepository(db),
                     currentUserId = currentUserId,
                     initialDisplayName = displayName,
-                    initialEmail = email
+                    initialEmail = email,
+                    isAdmin = isAdmin
                 )
             }
         }
@@ -142,9 +157,17 @@ private fun AuthenticatedTaxiApp(
     val taxiFilter by viewModel.taxiFilter.collectAsStateWithLifecycle()
     val selectedRideIdOnMap by viewModel.selectedRideIdOnMap.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val onboardingError by viewModel.onboardingError.collectAsStateWithLifecycle()
+    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
 
     val profileState by viewModel.userProfile.collectAsStateWithLifecycle()
+    val myDriverAppState by viewModel.myDriverApplication.collectAsStateWithLifecycle()
+    val allDriverAppsState by viewModel.allDriverApplications.collectAsStateWithLifecycle()
+    val isDriverApproved by viewModel.isDriverApproved.collectAsStateWithLifecycle()
+    val selectedDriverDocs by viewModel.selectedDriverDocs.collectAsStateWithLifecycle()
+    val isLoadingDocs by viewModel.isLoadingDocs.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfo.collectAsStateWithLifecycle()
+    val onlineDriversState by viewModel.onlineDrivers.collectAsStateWithLifecycle()
     val openRidesState by viewModel.openRides.collectAsStateWithLifecycle()
     val driverRidesState by viewModel.driverRides.collectAsStateWithLifecycle()
     val passengerRidesState by viewModel.passengerRides.collectAsStateWithLifecycle()
@@ -152,14 +175,74 @@ private fun AuthenticatedTaxiApp(
     val passengerBids by viewModel.passengerBidsForCurrentRide.collectAsStateWithLifecycle()
     val earningsEntries by viewModel.earningsEntries.collectAsStateWithLifecycle()
 
-    val profile = (profileState as? UiState.Success)?.data
-    val privateInfo = (privateInfoState as? UiState.Success)?.data
-
     LaunchedEffect(Unit) {
         viewModel.snackbarMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
+
+    when (val currentProfileState = profileState) {
+        is UiState.Loading -> {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+            return
+        }
+
+        is UiState.Error -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = currentProfileState.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { signOut(credentialManager, scope) }
+                    ) {
+                        Text("تسجيل الخروج والمحاولة مجدداً")
+                    }
+                }
+            }
+            return
+        }
+
+        is UiState.Success -> {
+            if (currentProfileState.data == null) {
+                OnboardingScreen(
+                    initialDisplayName = displayName,
+                    email = email,
+                    isEmailVerified = isEmailVerified,
+                    isAdminAccount = isAdmin,
+                    isBusy = isBusy,
+                    errorMessage = onboardingError,
+                    onConfirm = viewModel::confirmOnboarding,
+                    onSignOut = { signOut(credentialManager, scope) }
+                )
+                return
+            }
+        }
+    }
+
+    val profile = (profileState as? UiState.Success)?.data
+    val myDriverApp = (myDriverAppState as? UiState.Success)?.data
+    val privateInfo = (privateInfoState as? UiState.Success)?.data
+    val visibleTabs = remember(isAdmin) {
+        TaxiTab.entries.filter { it != TaxiTab.ADMIN || isAdmin }
+    }
+    val activeRole = UserRole.safeValueOf(profile?.role)
+    val needsDriverVerification = activeRole == UserRole.DRIVER && !isDriverApproved
 
     // Back press on secondary tabs navigates back to Live Radar
     BackHandler(enabled = selectedTab != TaxiTab.RADAR) {
@@ -179,7 +262,7 @@ private fun AuthenticatedTaxiApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         windowInsets = WindowInsets.navigationBars
                     ) {
-                        TaxiTab.entries.forEach { tab ->
+                        visibleTabs.forEach { tab ->
                             val selected = selectedTab == tab
                             NavigationBarItem(
                                 selected = selected,
@@ -213,7 +296,7 @@ private fun AuthenticatedTaxiApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
                     ) {
-                        TaxiTab.entries.forEach { tab ->
+                        visibleTabs.forEach { tab ->
                             val selected = selectedTab == tab
                             NavigationRailItem(
                                 selected = selected,
@@ -240,42 +323,74 @@ private fun AuthenticatedTaxiApp(
                             .widthIn(max = 720.dp)
                     ) {
                         when (selectedTab) {
-                            TaxiTab.RADAR -> RadarScreen(
-                                profile = profile,
-                                openRidesState = openRidesState,
-                                driverBidsState = driverBidsState,
-                                passengerRidesState = passengerRidesState,
-                                passengerBids = passengerBids,
-                                taxiFilter = taxiFilter,
-                                selectedRideIdOnMap = selectedRideIdOnMap,
-                                isBusy = isBusy,
-                                currentUserId = currentUserId,
-                                onSelectFilter = viewModel::selectFilter,
-                                onSelectRideOnMap = viewModel::selectRideOnMap,
-                                onToggleOnline = viewModel::toggleOnline,
-                                onSwitchRole = viewModel::switchRole,
-                                onAcceptRideAtOffer = viewModel::acceptRideAtOffer,
-                                onSubmitBid = viewModel::submitBid,
-                                onWithdrawBid = viewModel::withdrawBid,
-                                onCreateRide = viewModel::createPassengerRide,
-                                onPassengerAcceptBid = viewModel::passengerAcceptBid,
-                                onPassengerRejectBid = viewModel::passengerRejectBid,
-                                onCancelRide = { id ->
-                                    viewModel.updateRideStatus(id, com.example.data.RideStatus.CANCELLED)
-                                },
-                                onUpdateOpenRideOffer = viewModel::updateOpenRideOffer
-                            )
+                            TaxiTab.RADAR -> if (needsDriverVerification) {
+                                DriverVerificationScreen(
+                                    profile = profile,
+                                    application = myDriverApp,
+                                    phoneFallback = privateInfo?.phone.orEmpty(),
+                                    isBusy = isBusy,
+                                    onSubmitApplication = viewModel::submitDriverVerification,
+                                    onSwitchToPassenger = { viewModel.switchRole(UserRole.PASSENGER) },
+                                    onShowMessage = viewModel::showMessage
+                                )
+                            } else {
+                                RadarScreen(
+                                    profile = profile,
+                                    onlineDriversState = onlineDriversState,
+                                    openRidesState = openRidesState,
+                                    driverBidsState = driverBidsState,
+                                    passengerRidesState = passengerRidesState,
+                                    passengerBids = passengerBids,
+                                    taxiFilter = taxiFilter,
+                                    selectedRideIdOnMap = selectedRideIdOnMap,
+                                    isBusy = isBusy,
+                                    currentUserId = currentUserId,
+                                    userLocation = userLocation,
+                                    onLocationDetected = viewModel::updateUserLocation,
+                                    onLocationMessage = viewModel::showMessage,
+                                    onSelectFilter = viewModel::selectFilter,
+                                    onSelectRideOnMap = viewModel::selectRideOnMap,
+                                    onToggleOnline = viewModel::toggleOnline,
+                                    onSwitchRole = viewModel::switchRole,
+                                    onAcceptRideAtOffer = viewModel::acceptRideAtOffer,
+                                    onSubmitBid = viewModel::submitBid,
+                                    onWithdrawBid = viewModel::withdrawBid,
+                                    onCreateRide = viewModel::createPassengerRide,
+                                    onPassengerAcceptBid = viewModel::passengerAcceptBid,
+                                    onPassengerRejectBid = viewModel::passengerRejectBid,
+                                    onCancelRide = { id ->
+                                        viewModel.updateRideStatus(id, com.example.data.RideStatus.CANCELLED)
+                                    },
+                                    onUpdateOpenRideOffer = viewModel::updateOpenRideOffer,
+                                    onOpenActiveRide = { viewModel.selectTab(TaxiTab.ACTIVE) }
+                                )
+                            }
 
-                            TaxiTab.ACTIVE -> ActiveRideScreen(
-                                profile = profile,
-                                driverRidesState = driverRidesState,
-                                passengerRidesState = passengerRidesState,
-                                driverBidsState = driverBidsState,
-                                isBusy = isBusy,
-                                onUpdateRideStatus = viewModel::updateRideStatus,
-                                onWithdrawBid = viewModel::withdrawBid,
-                                onGoToRadar = { viewModel.selectTab(TaxiTab.RADAR) }
-                            )
+                            TaxiTab.ACTIVE -> if (needsDriverVerification) {
+                                DriverVerificationScreen(
+                                    profile = profile,
+                                    application = myDriverApp,
+                                    phoneFallback = privateInfo?.phone.orEmpty(),
+                                    isBusy = isBusy,
+                                    onSubmitApplication = viewModel::submitDriverVerification,
+                                    onSwitchToPassenger = { viewModel.switchRole(UserRole.PASSENGER) },
+                                    onShowMessage = viewModel::showMessage
+                                )
+                            } else {
+                                ActiveRideScreen(
+                                    profile = profile,
+                                    driverRidesState = driverRidesState,
+                                    passengerRidesState = passengerRidesState,
+                                    driverBidsState = driverBidsState,
+                                    isBusy = isBusy,
+                                    userLocation = userLocation,
+                                    onLocationDetected = viewModel::updateUserLocation,
+                                    onLocationMessage = viewModel::showMessage,
+                                    onUpdateRideStatus = viewModel::updateRideStatus,
+                                    onWithdrawBid = viewModel::withdrawBid,
+                                    onGoToRadar = { viewModel.selectTab(TaxiTab.RADAR) }
+                                )
+                            }
 
                             TaxiTab.EARNINGS -> EarningsScreen(
                                 entries = earningsEntries,
@@ -283,10 +398,28 @@ private fun AuthenticatedTaxiApp(
                                 onDeleteManualTrip = viewModel::deleteManualTrip
                             )
 
+                            TaxiTab.ADMIN -> if (isAdmin) {
+                                AdminApprovalScreen(
+                                    applicationsState = allDriverAppsState,
+                                    isBusy = isBusy,
+                                    selectedDocs = selectedDriverDocs,
+                                    isLoadingDocs = isLoadingDocs,
+                                    onLoadDriverDocs = viewModel::loadDriverDocs,
+                                    onClearDriverDocs = viewModel::clearDriverDocs,
+                                    onReviewDriver = viewModel::reviewDriverApplication
+                                )
+                            }
+
                             TaxiTab.PROFILE -> ProfileScreen(
                                 profile = profile,
                                 privateInfo = privateInfo,
                                 emailFallback = email,
+                                isEmailVerified = isEmailVerified,
+                                driverApprovalStatus = when {
+                                    isAdmin -> DriverApprovalStatus.APPROVED
+                                    myDriverApp != null -> DriverApprovalStatus.safeValueOf(myDriverApp.status)
+                                    else -> null
+                                },
                                 isBusy = isBusy,
                                 onSaveProfile = viewModel::saveDriverProfile,
                                 onSignOut = {
@@ -305,5 +438,6 @@ private fun tabIcon(tab: TaxiTab, selected: Boolean) = when (tab) {
     TaxiTab.RADAR -> if (selected) Icons.Rounded.LocalTaxi else Icons.Outlined.LocalTaxi
     TaxiTab.ACTIVE -> if (selected) Icons.Rounded.Navigation else Icons.Outlined.Navigation
     TaxiTab.EARNINGS -> if (selected) Icons.Rounded.Payments else Icons.Outlined.Payments
+    TaxiTab.ADMIN -> if (selected) Icons.Rounded.AdminPanelSettings else Icons.Outlined.AdminPanelSettings
     TaxiTab.PROFILE -> if (selected) Icons.Rounded.AccountCircle else Icons.Outlined.AccountCircle
 }

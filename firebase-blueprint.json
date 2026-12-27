@@ -104,6 +104,60 @@
         "rideId", "passengerId", "driverId", "driverName", "taxiType",
         "bidFareDh", "etaMinutes", "status", "createdAt", "updatedAt"
       ]
+    },
+    "OnlineDriver": {
+      "title": "OnlineDriver",
+      "description": "Non-PII public presence record for online drivers in Nador.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "taxiNumber": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "preferredZone": { "type": "string" },
+        "zoneKey": { "type": "string" },
+        "online": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "displayName", "taxiType", "zoneKey", "online", "updatedAt"]
+    },
+    "DriverApplication": {
+      "title": "DriverApplication",
+      "description": "Driver verification application pending admin approval with taxi number and document flags.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "taxiNumber": { "type": "string" },
+        "vehicleModel": { "type": "string" },
+        "preferredZone": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "adminNote": { "type": "string" },
+        "hasCin": { "type": "boolean" },
+        "hasProCard": { "type": "boolean" },
+        "hasTrustLicense": { "type": "boolean" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "displayName", "taxiType", "taxiNumber", "status", "hasCin", "hasProCard", "hasTrustLicense", "submittedAt", "updatedAt"]
+    },
+    "DriverDocImage": {
+      "title": "DriverDocImage",
+      "description": "Owner-and-admin-only compressed JPEG document image stored as Base64.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "docType": { "type": "string", "enum": ["cin", "proCard", "trustLicense"] },
+        "imageBase64": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "docType", "imageBase64", "mimeType", "updatedAt"]
     }
   },
   "firestore": {
@@ -126,6 +180,18 @@
     "/rideBids/{bidId}": {
       "schema": { "$ref": "#/entities/RideBid" },
       "description": "Driver counter-offers visible strictly to the bidding driver or ride passenger."
+    },
+    "/onlineDrivers/{driverId}": {
+      "schema": { "$ref": "#/entities/OnlineDriver" },
+      "description": "Non-PII live driver presence visible to signed-in users while online and approved."
+    },
+    "/driverApplications/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverApplication" },
+      "description": "Driver approval requests readable only by the applicant or verified admin."
+    },
+    "/driverApplications/{driverId}/docs/{docType}": {
+      "schema": { "$ref": "#/entities/DriverDocImage" },
+      "description": "Private compressed driver documents (CIN, pro card, trust license)."
     }
   }
 }

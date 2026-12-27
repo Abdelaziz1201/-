@@ -1,0 +1,404 @@
+package com.example.ui.components
+
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.data.NadorLocations
+import com.example.data.OnlineDriver
+import com.example.data.RideRequest
+import com.example.data.TaxiType
+import com.example.location.GeoPoint
+import com.example.location.LocationHelper
+import com.example.ui.theme.TaxiNadorThemeExtras
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
+import com.google.maps.android.compose.rememberCameraPositionState
+import kotlinx.coroutines.launch
+
+data class FocusedRoutePoints(
+    val pickupKey: String,
+    val dropoffKey: String,
+    val pickupLabel: String,
+    val dropoffLabel: String,
+    val pickupLat: Double? = null,
+    val pickupLng: Double? = null,
+    val dropoffLat: Double? = null,
+    val dropoffLng: Double? = null
+) {
+    fun resolvePickupLatLng(): LatLng {
+        if (pickupLat != null && pickupLng != null) return LatLng(pickupLat, pickupLng)
+        val lm = NadorLocations.find(pickupKey) ?: NadorLocations.all.first()
+        return LatLng(lm.lat, lm.lng)
+    }
+
+    fun resolveDropoffLatLng(): LatLng {
+        if (dropoffLat != null && dropoffLng != null) return LatLng(dropoffLat, dropoffLng)
+        val lm = NadorLocations.find(dropoffKey) ?: NadorLocations.all[1]
+        return LatLng(lm.lat, lm.lng)
+    }
+}
+
+private const val DARK_MAP_STYLE_JSON = """
+[
+  {"elementType":"geometry","stylers":[{"color":"#1c1f24"}]},
+  {"elementType":"labels.text.fill","stylers":[{"color":"#a6b0bc"}]},
+  {"elementType":"labels.text.stroke","stylers":[{"color":"#14171c"}]},
+  {"featureType":"administrative","elementType":"geometry.stroke","stylers":[{"color":"#333a44"}]},
+  {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#1b2e26"}]},
+  {"featureType":"road","elementType":"geometry","stylers":[{"color":"#2c313a"}]},
+  {"featureType":"road.arterial","elementType":"geometry","stylers":[{"color":"#373e49"}]},
+  {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#493436"}]},
+  {"featureType":"water","elementType":"geometry","stylers":[{"color":"#102a42"}]}
+]
+"""
+
+fun isGoogleMapsApiKeyConfigured(): Boolean {
+    val key = BuildConfig.MAPS_API_KEY
+    return key.isNotBlank() && key != "MY_MAPS_API_KEY" && !key.startsWith("MY_")
+}
+
+@Composable
+fun NadorGoogleMap(
+    rides: List<RideRequest>,
+    selectedRideId: String?,
+    onRidePinClick: (RideRequest) -> Unit,
+    modifier: Modifier = Modifier,
+    onlineDrivers: List<OnlineDriver> = emptyList(),
+    showDriversMode: Boolean = false,
+    focusedRoute: FocusedRoutePoints? = null,
+    userLocation: GeoPoint? = null,
+    onLocationDetected: (GeoPoint) -> Unit = {},
+    onLocationError: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val brand = TaxiNadorThemeExtras.brandColors
+    val colorScheme = MaterialTheme.colorScheme
+    val mapsReady = remember { isGoogleMapsApiKeyConfigured() }
+
+    var hasLocationPermission by remember {
+        mutableStateOf(LocationHelper.hasLocationPermission(context))
+    }
+    var isLocating by remember { mutableStateOf(false) }
+
+    val nadorCenter = remember {
+        LatLng(LocationHelper.NADOR_CENTER.latitude, LocationHelper.NADOR_CENTER.longitude)
+    }
+    val cameraPositionState = rememberCameraPositionState {
+        position = CameraPosition.fromLatLngZoom(nadorCenter, 13.0f)
+    }
+
+    suspend fun locateAndCenter() {
+        isLocating = true
+        val point = LocationHelper.fetchCurrentLocation(context)
+        isLocating = false
+        if (point != null) {
+            onLocationDetected(point)
+            if (mapsReady) {
+                cameraPositionState.animate(
+                    CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 15.2f)
+                )
+            }
+        } else {
+            onLocationError("تعذر الحصول على موقع GPS. تأكد من تفعيل خدمة الموقع.")
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        hasLocationPermission = granted
+        if (granted) {
+            scope.launch { locateAndCenter() }
+        } else {
+            onLocationError("تم رفض إذن الموقع. يمكنك إدخال المكان كتابةً أو اختيار الحي يدوياً.")
+        }
+    }
+
+    fun requestGps() {
+        if (LocationHelper.hasLocationPermission(context)) {
+            hasLocationPermission = true
+            scope.launch { locateAndCenter() }
+        } else {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    if (!mapsReady) {
+        Box(modifier = modifier) {
+            NadorRadarMap(
+                rides = rides,
+                selectedRideId = selectedRideId,
+                onRidePinClick = onRidePinClick,
+                onlineDrivers = onlineDrivers,
+                showDriversMode = showDriversMode,
+                focusedRoute = focusedRoute?.let { it.pickupKey to it.dropoffKey },
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle hint that live Google Maps tiles activate once MAPS_API_KEY is added
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.surface.copy(alpha = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Map,
+                        contentDescription = null,
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "أضف MAPS_API_KEY لتفعيل خرائط Google الحية",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            GpsFloatingButton(
+                isLocating = isLocating,
+                onClick = ::requestGps,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            )
+        }
+        return
+    }
+
+    val darkMapStyle = remember {
+        runCatching { MapStyleOptions(DARK_MAP_STYLE_JSON) }.getOrNull()
+    }
+
+    LaunchedEffect(focusedRoute) {
+        if (focusedRoute != null) {
+            val p1 = focusedRoute.resolvePickupLatLng()
+            val p2 = focusedRoute.resolveDropoffLatLng()
+            val bounds = LatLngBounds.builder().include(p1).include(p2).build()
+            runCatching {
+                cameraPositionState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 90))
+            }
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(22.dp)),
+        color = brand.mapLand,
+        tonalElevation = 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            GoogleMap(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("google_map_view"),
+                cameraPositionState = cameraPositionState,
+                properties = MapProperties(
+                    isMyLocationEnabled = hasLocationPermission,
+                    mapStyleOptions = darkMapStyle
+                ),
+                uiSettings = MapUiSettings(
+                    myLocationButtonEnabled = false,
+                    zoomControlsEnabled = false,
+                    compassEnabled = true,
+                    mapToolbarEnabled = false
+                )
+            ) {
+                if (focusedRoute != null) {
+                    val pickupPt = focusedRoute.resolvePickupLatLng()
+                    val dropoffPt = focusedRoute.resolveDropoffLatLng()
+                    Polyline(
+                        points = listOf(pickupPt, dropoffPt),
+                        color = colorScheme.primary,
+                        width = 10f
+                    )
+                    Marker(
+                        state = MarkerState(position = pickupPt),
+                        title = "الانطلاق",
+                        snippet = focusedRoute.pickupLabel,
+                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN)
+                    )
+                    Marker(
+                        state = MarkerState(position = dropoffPt),
+                        title = "الوجهة",
+                        snippet = focusedRoute.dropoffLabel,
+                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED)
+                    )
+                } else if (showDriversMode) {
+                    onlineDrivers.take(20).forEach { driver ->
+                        val pos = if (driver.lat != null && driver.lng != null) {
+                            LatLng(driver.lat, driver.lng)
+                        } else {
+                            val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.all.first()
+                            LatLng(lm.lat, lm.lng)
+                        }
+                        val taxiType = TaxiType.safeValueOf(driver.taxiType)
+                        Marker(
+                            state = MarkerState(position = pos),
+                            title = driver.displayName.ifBlank { "سائق طاكسي" },
+                            snippet = "${taxiType.labelAr} • ${driver.preferredZone}",
+                            icon = BitmapDescriptorFactory.defaultMarker(
+                                if (taxiType == TaxiType.PETIT) BitmapDescriptorFactory.HUE_RED
+                                else BitmapDescriptorFactory.HUE_AZURE
+                            )
+                        )
+                    }
+                } else {
+                    rides.take(20).forEach { ride ->
+                        val pos = if (ride.pickupLat != null && ride.pickupLng != null) {
+                            LatLng(ride.pickupLat, ride.pickupLng)
+                        } else {
+                            val lm = NadorLocations.find(ride.pickupKey) ?: NadorLocations.all.first()
+                            LatLng(lm.lat, lm.lng)
+                        }
+                        val isSelected = ride.id == selectedRideId
+                        Marker(
+                            state = MarkerState(position = pos),
+                            title = "${ride.offeredFareDh} د.م. • ${ride.passengerName}",
+                            snippet = "${ride.pickupArea} ← ${ride.dropoffArea}",
+                            icon = BitmapDescriptorFactory.defaultMarker(
+                                if (isSelected) BitmapDescriptorFactory.HUE_YELLOW
+                                else if (TaxiType.safeValueOf(ride.taxiType) == TaxiType.PETIT) BitmapDescriptorFactory.HUE_RED
+                                else BitmapDescriptorFactory.HUE_CYAN
+                            ),
+                            onClick = {
+                                onRidePinClick(ride)
+                                false
+                            }
+                        )
+                    }
+                }
+
+                // Show user GPS marker if myLocationEnabled is false but userLocation was captured
+                if (!hasLocationPermission && userLocation != null) {
+                    Marker(
+                        state = MarkerState(position = LatLng(userLocation.latitude, userLocation.longitude)),
+                        title = "موقعك الحالي",
+                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN)
+                    )
+                }
+            }
+
+            // Legend pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colorScheme.surface.copy(alpha = 0.9f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = when {
+                        focusedRoute != null -> "مسار الرحلة • خرائط Google"
+                        showDriversMode -> "سائقون متصلون (${onlineDrivers.size}) • الناظور"
+                        else -> "طلبات الناظور (${rides.size}) • خرائط Google"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onSurface
+                )
+            }
+
+            GpsFloatingButton(
+                isLocating = isLocating,
+                onClick = ::requestGps,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GpsFloatingButton(
+    isLocating: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        shadowElevation = 4.dp,
+        modifier = modifier
+    ) {
+        IconButton(
+            onClick = onClick,
+            enabled = !isLocating,
+            modifier = Modifier.testTag("map_my_location_button")
+        ) {
+            if (isLocating) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "تحديد موقعي عبر GPS",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}

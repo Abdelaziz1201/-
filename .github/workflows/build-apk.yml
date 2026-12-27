@@ -74,6 +74,17 @@ jobs:
             exit 1
           fi
 
+      - name: Restore optional MAPS_API_KEY
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          if [ -n "$MAPS_API_KEY" ]; then
+            printf 'MAPS_API_KEY=%s\n' "$MAPS_API_KEY" > .env
+            echo "Configured MAPS_API_KEY from GitHub Secret."
+          else
+            echo "MAPS_API_KEY secret not set; falling back to placeholder from .env.example."
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then

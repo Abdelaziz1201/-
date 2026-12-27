@@ -25,9 +25,12 @@ import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TripOrigin
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -358,28 +361,67 @@ fun CustomBidBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CreateRideBottomSheet(
+    initialUserLocation: com.example.location.GeoPoint? = null,
+    onLocationDetected: (com.example.location.GeoPoint) -> Unit = {},
     onDismiss: () -> Unit,
     onCreateRide: (
-        pickup: NadorLandmark,
-        dropoff: NadorLandmark,
+        pickupArea: String,
+        pickupKey: String,
+        pickupLat: Double?,
+        pickupLng: Double?,
+        dropoffArea: String,
+        dropoffKey: String,
+        dropoffLat: Double?,
+        dropoffLng: Double?,
+        distanceKm: Double,
         taxiType: TaxiType,
         passengers: Long,
         fareDh: Long,
         note: String
     ) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val brand = TaxiNadorThemeExtras.brandColors
 
-    var pickup by remember { mutableStateOf(NadorLocations.all[0]) } // Centre
-    var dropoff by remember { mutableStateOf(NadorLocations.all[1]) } // Corniche
+    val defaultPickup = remember { NadorLocations.all[0] }
+    val defaultDropoff = remember { NadorLocations.all[1] }
+
+    var pickupText by remember { mutableStateOf(defaultPickup.nameAr) }
+    var pickupKey by remember { mutableStateOf(defaultPickup.key) }
+    var pickupLat by remember { mutableStateOf<Double?>(defaultPickup.lat) }
+    var pickupLng by remember { mutableStateOf<Double?>(defaultPickup.lng) }
+    var pickupStatus by remember { mutableStateOf<String?>(null) }
+
+    var dropoffText by remember { mutableStateOf(defaultDropoff.nameAr) }
+    var dropoffKey by remember { mutableStateOf(defaultDropoff.key) }
+    var dropoffLat by remember { mutableStateOf<Double?>(defaultDropoff.lat) }
+    var dropoffLng by remember { mutableStateOf<Double?>(defaultDropoff.lng) }
+    var dropoffStatus by remember { mutableStateOf<String?>(null) }
+
+    var isLocatingGps by remember { mutableStateOf(false) }
+    var isGeocodingDropoff by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var pickupMenuExpanded by remember { mutableStateOf(false) }
+    var dropoffMenuExpanded by remember { mutableStateOf(false) }
+
     var taxiType by remember { mutableStateOf(TaxiType.PETIT) }
     var passengers by remember { mutableIntStateOf(1) }
-    val distanceKm = remember(pickup.key, dropoff.key) {
-        NadorLocations.estimateDistanceKm(pickup.key, dropoff.key)
+
+    val distanceKm = remember(pickupLat, pickupLng, dropoffLat, dropoffLng, pickupKey, dropoffKey) {
+        val pLat = pickupLat
+        val pLng = pickupLng
+        val dLat = dropoffLat
+        val dLng = dropoffLng
+        if (pLat != null && pLng != null && dLat != null && dLng != null) {
+            com.example.location.LocationHelper.distanceKm(pLat, pLng, dLat, dLng)
+        } else {
+            NadorLocations.estimateDistanceKm(pickupKey, dropoffKey)
+        }
     }
     val minFare = remember(taxiType) { NadorLocations.minFareDh(taxiType).toLong() }
     val suggestedFare = remember(distanceKm, taxiType, passengers) {
@@ -389,6 +431,95 @@ fun CreateRideBottomSheet(
         mutableLongStateOf(suggestedFare.toLong().coerceAtLeast(minFare))
     }
     var note by remember { mutableStateOf("") }
+
+    suspend fun applyGpsLocation(point: com.example.location.GeoPoint) {
+        pickupLat = point.latitude
+        pickupLng = point.longitude
+        val nearest = NadorLocations.nearestLandmark(point.latitude, point.longitude)
+        pickupKey = nearest.key
+        onLocationDetected(point)
+        val addr = com.example.location.LocationHelper.reverseGeocode(context, point.latitude, point.longitude)
+        pickupText = if (!addr.isNullOrBlank()) addr else "موقعي الحالي (قرب ${nearest.shortNameAr})"
+        pickupStatus = "✓ تم تحديد موقعك عبر GPS بدقة"
+    }
+
+    fun fetchGpsPickup() {
+        scope.launch {
+            isLocatingGps = true
+            pickupStatus = "جاري تحديد موقعك عبر GPS..."
+            val point = com.example.location.LocationHelper.fetchCurrentLocation(context)
+            if (point != null) {
+                applyGpsLocation(point)
+            } else {
+                pickupStatus = "تعذر تحديد موقع GPS. تأكد من تفعيل الموقع أو اكتب الحي."
+            }
+            isLocatingGps = false
+        }
+    }
+
+    val gpsPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[android.Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            fetchGpsPickup()
+        } else {
+            pickupStatus = "لم يُمنح إذن الموقع. يمكنك كتابة العنوان أو اختيار معلم."
+        }
+    }
+
+    fun triggerGpsPickup() {
+        if (com.example.location.LocationHelper.hasLocationPermission(context)) {
+            fetchGpsPickup()
+        } else {
+            gpsPermissionLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    suspend fun resolveDropoffQuery(query: String): Boolean {
+        val clean = query.trim()
+        if (clean.isEmpty()) return false
+        isGeocodingDropoff = true
+        val geocoded = com.example.location.LocationHelper.forwardGeocode(context, clean)
+        isGeocodingDropoff = false
+        if (geocoded != null) {
+            dropoffText = clean.take(80)
+            dropoffLat = geocoded.latitude
+            dropoffLng = geocoded.longitude
+            val nearest = NadorLocations.nearestLandmark(geocoded.latitude, geocoded.longitude)
+            dropoffKey = nearest.key
+            taxiType = NadorLocations.suggestedTaxiType(pickupKey, dropoffKey)
+            dropoffStatus = "✓ تم تحديد الوجهة على الخريطة (قرب ${nearest.shortNameAr})"
+            return true
+        }
+        val matched = NadorLocations.matchByQuery(clean)
+        if (matched != null) {
+            dropoffText = matched.nameAr
+            dropoffKey = matched.key
+            dropoffLat = matched.lat
+            dropoffLng = matched.lng
+            taxiType = NadorLocations.suggestedTaxiType(pickupKey, matched.key)
+            dropoffStatus = "✓ تمت مطابقة الوجهة مع ${matched.shortNameAr}"
+            return true
+        }
+        dropoffLat = null
+        dropoffLng = null
+        dropoffKey = "CENTRE"
+        dropoffStatus = "سيتم نشر الوجهة كما كتبتها للسائقين"
+        return false
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (initialUserLocation != null && pickupText == defaultPickup.nameAr) {
+            applyGpsLocation(initialUserLocation)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -401,34 +532,221 @@ fun CreateRideBottomSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = "نشر طلب طاكسي جديد",
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = "حدد نقطة الانطلاق والوجهة في الناظور واقترح السعر الذي يناسبك.",
+                text = "حدد موقعك عبر GPS واكتب وجهتك بحرية أو اختر معلماً من الناظور.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            LandmarkDropdownField(
-                label = "نقطة الانطلاق",
-                selected = pickup,
-                onSelect = {
-                    pickup = it
-                    taxiType = NadorLocations.suggestedTaxiType(it.key, dropoff.key)
+            // ── Pickup Section (GPS + Free Text + Dropdown) ───────────────────
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = pickupText,
+                        onValueChange = {
+                            if (it.length <= 80) {
+                                pickupText = it
+                                pickupLat = null
+                                pickupLng = null
+                                pickupStatus = null
+                            }
+                        },
+                        label = { Text("نقطة الانطلاق") },
+                        placeholder = { Text("اكتب موقعك أو اضغط GPS") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.TripOrigin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { pickupMenuExpanded = true },
+                                modifier = Modifier.testTag("pickup_landmarks_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "اختيار معلم للانطلاق"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pickup_input")
+                    )
+                    DropdownMenu(
+                        expanded = pickupMenuExpanded,
+                        onDismissRequest = { pickupMenuExpanded = false }
+                    ) {
+                        NadorLocations.all.forEach { landmark ->
+                            DropdownMenuItem(
+                                text = { Text(landmark.nameAr, style = MaterialTheme.typography.bodyMedium) },
+                                onClick = {
+                                    pickupText = landmark.nameAr
+                                    pickupKey = landmark.key
+                                    pickupLat = landmark.lat
+                                    pickupLng = landmark.lng
+                                    pickupStatus = "✓ معلم محدد على الخريطة"
+                                    taxiType = NadorLocations.suggestedTaxiType(landmark.key, dropoffKey)
+                                    pickupMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
                 }
-            )
-            LandmarkDropdownField(
-                label = "الوجهة المطلوبة",
-                selected = dropoff,
-                onSelect = {
-                    dropoff = it
-                    taxiType = NadorLocations.suggestedTaxiType(pickup.key, it.key)
+
+                OutlinedButton(
+                    onClick = ::triggerGpsPickup,
+                    enabled = !isLocatingGps,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("gps_pickup_button")
+                ) {
+                    if (isLocatingGps) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("جاري تحديد موقعك...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("تحديد موقعي الآن عبر GPS", fontWeight = FontWeight.Bold)
+                    }
                 }
-            )
+                pickupStatus?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (msg.startsWith("✓")) brand.emeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // ── Destination Section (Typed Text + Geocode + Quick Chips) ──────
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = dropoffText,
+                        onValueChange = {
+                            if (it.length <= 80) {
+                                dropoffText = it
+                                dropoffLat = null
+                                dropoffLng = null
+                                dropoffStatus = null
+                            }
+                        },
+                        label = { Text("الوجهة المطلوبة (اكتبها أو اختر)") },
+                        placeholder = { Text("مثال: شارع الجيش الملكي، حي المطار، مرجان...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = brand.petitRed
+                            )
+                        },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { scope.launch { resolveDropoffQuery(dropoffText) } },
+                                    enabled = !isGeocodingDropoff && dropoffText.isNotBlank(),
+                                    modifier = Modifier.testTag("geocode_destination_button")
+                                ) {
+                                    if (isGeocodingDropoff) {
+                                        androidx.compose.material3.CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = "تحديد الوجهة على الخريطة"
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { dropoffMenuExpanded = true },
+                                    modifier = Modifier.testTag("dropoff_landmarks_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "اختيار معلم للوجهة"
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("destination_input")
+                    )
+                    DropdownMenu(
+                        expanded = dropoffMenuExpanded,
+                        onDismissRequest = { dropoffMenuExpanded = false }
+                    ) {
+                        NadorLocations.all.forEach { landmark ->
+                            DropdownMenuItem(
+                                text = { Text(landmark.nameAr, style = MaterialTheme.typography.bodyMedium) },
+                                onClick = {
+                                    dropoffText = landmark.nameAr
+                                    dropoffKey = landmark.key
+                                    dropoffLat = landmark.lat
+                                    dropoffLng = landmark.lng
+                                    dropoffStatus = "✓ معلم محدد على الخريطة"
+                                    taxiType = NadorLocations.suggestedTaxiType(pickupKey, landmark.key)
+                                    dropoffMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("CORNICHE", "CENTRE", "GARE_ONCF", "MARJANE", "BENI_ANSAR", "AAROUIT_AIRPORT").forEach { key ->
+                        val lm = NadorLocations.find(key) ?: return@forEach
+                        val isSelected = dropoffKey == lm.key && dropoffText == lm.nameAr
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                dropoffText = lm.nameAr
+                                dropoffKey = lm.key
+                                dropoffLat = lm.lat
+                                dropoffLng = lm.lng
+                                dropoffStatus = "✓ معلم محدد على الخريطة"
+                                taxiType = NadorLocations.suggestedTaxiType(pickupKey, lm.key)
+                            },
+                            label = { Text(lm.shortNameAr, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                dropoffStatus?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (msg.startsWith("✓")) brand.emeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -564,9 +882,58 @@ fun CreateRideBottomSheet(
                 }
                 Button(
                     onClick = {
-                        onCreateRide(pickup, dropoff, taxiType, passengers.toLong(), offeredFare, note)
+                        scope.launch {
+                            isSubmitting = true
+                            val cleanPickup = pickupText.trim()
+                            val cleanDropoff = dropoffText.trim()
+                            if (dropoffLat == null || dropoffLng == null) {
+                                resolveDropoffQuery(cleanDropoff)
+                            }
+                            if (pickupLat == null || pickupLng == null) {
+                                val matchedP = NadorLocations.matchByQuery(cleanPickup)
+                                if (matchedP != null) {
+                                    pickupKey = matchedP.key
+                                    pickupLat = matchedP.lat
+                                    pickupLng = matchedP.lng
+                                } else {
+                                    val geoP = com.example.location.LocationHelper.forwardGeocode(context, cleanPickup)
+                                    if (geoP != null) {
+                                        pickupLat = geoP.latitude
+                                        pickupLng = geoP.longitude
+                                        pickupKey = NadorLocations.nearestLandmark(geoP.latitude, geoP.longitude).key
+                                    }
+                                }
+                            }
+                            val finalDist = if (pickupLat != null && pickupLng != null && dropoffLat != null && dropoffLng != null) {
+                                com.example.location.LocationHelper.distanceKm(
+                                    pickupLat!!,
+                                    pickupLng!!,
+                                    dropoffLat!!,
+                                    dropoffLng!!
+                                )
+                            } else {
+                                NadorLocations.estimateDistanceKm(pickupKey, dropoffKey)
+                            }
+                            isSubmitting = false
+                            onCreateRide(
+                                cleanPickup,
+                                pickupKey,
+                                pickupLat,
+                                pickupLng,
+                                cleanDropoff,
+                                dropoffKey,
+                                dropoffLat,
+                                dropoffLng,
+                                finalDist,
+                                taxiType,
+                                passengers.toLong(),
+                                offeredFare,
+                                note
+                            )
+                        }
                     },
-                    enabled = pickup.key != dropoff.key,
+                    enabled = !isSubmitting && pickupText.isNotBlank() && dropoffText.isNotBlank() &&
+                        !pickupText.trim().equals(dropoffText.trim(), ignoreCase = true),
                     modifier = Modifier
                         .weight(1.6f)
                         .height(52.dp)
@@ -577,7 +944,10 @@ fun CreateRideBottomSheet(
                         contentColor = brand.onLimeVolt
                     )
                 ) {
-                    Text("نشر الطلب الآن", fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = if (isSubmitting) "جاري النشر..." else "نشر الطلب الآن",
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
             }
         }

@@ -146,17 +146,15 @@ fun AuthScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF0A0A0C))
+                            .background(Color.White)
                             .border(2.dp, brand.limeVolt, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_taxi_icon),
                             contentDescription = stringResource(R.string.cd_app_logo),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .scale(1.18f)
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     Column {
@@ -249,7 +247,10 @@ fun AuthScreen(
                             errorMessage = msg
                         },
                         scope = scope,
-                        onAuthCancelled = { isLoading = false }
+                        onAuthCancelled = {
+                            isLoading = false
+                            errorMessage = "تم إلغاء تسجيل الدخول بحساب Google. اختر حساب Google للمتابعة أو تحقق من تسجيل بصمة التطبيق."
+                        }
                     )
                 },
                 enabled = !isLoading,

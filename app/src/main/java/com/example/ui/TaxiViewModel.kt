@@ -4,9 +4,14 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.BidStatus
+import com.example.data.DriverApplication
+import com.example.data.DriverApprovalStatus
+import com.example.data.DriverDocType
 import com.example.data.EarningsEntry
 import com.example.data.ManualTrip
-import com.example.data.NadorLandmark
+import com.example.data.NadorLocations
+import com.example.data.OnlineDriver
+import com.example.location.GeoPoint
 import com.example.data.PrivateUserInfo
 import com.example.data.RideBid
 import com.example.data.RideRequest
@@ -39,6 +44,7 @@ enum class TaxiTab(val labelAr: String) {
     RADAR("الطلبات"),
     ACTIVE("رحلتي"),
     EARNINGS("المداخيل"),
+    ADMIN("الإدارة"),
     PROFILE("حسابي")
 }
 
@@ -53,7 +59,8 @@ class TaxiViewModel(
     private val repository: TaxiRepository,
     val currentUserId: String,
     private val initialDisplayName: String,
-    private val initialEmail: String
+    private val initialEmail: String,
+    val isAdmin: Boolean = false
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(TaxiTab.RADAR)
@@ -71,12 +78,20 @@ class TaxiViewModel(
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
-    init {
-        viewModelScope.launch {
-            repository.ensureUserProfile(initialDisplayName, initialEmail)
-                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
-        }
-    }
+    private val _onboardingError = MutableStateFlow<String?>(null)
+    val onboardingError: StateFlow<String?> = _onboardingError.asStateFlow()
+
+    private val _userLocation = MutableStateFlow<GeoPoint?>(null)
+    val userLocation: StateFlow<GeoPoint?> = _userLocation.asStateFlow()
+
+    private val _selectedDriverDocs = MutableStateFlow<Map<DriverDocType, String>?>(null)
+    val selectedDriverDocs: StateFlow<Map<DriverDocType, String>?> = _selectedDriverDocs.asStateFlow()
+
+    private val _isLoadingDocs = MutableStateFlow(false)
+    val isLoadingDocs: StateFlow<Boolean> = _isLoadingDocs.asStateFlow()
+
+    private var presenceSyncedForKey: String? = null
+    private var previousPassengerOpenRideId: String? = null
 
     val userProfile: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
@@ -84,10 +99,41 @@ class TaxiViewModel(
             .catchFirestore("observeUserProfile")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    val myDriverApplication: StateFlow<UiState<DriverApplication?>> =
+        repository.observeMyDriverApplication(currentUserId)
+            .map<DriverApplication?, UiState<DriverApplication?>> { UiState.Success(it) }
+            .catchFirestore("observeMyDriverApplication")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val allDriverApplications: StateFlow<UiState<List<DriverApplication>>> =
+        if (isAdmin) {
+            repository.observeAllDriverApplications(currentUserId)
+                .map<List<DriverApplication>, UiState<List<DriverApplication>>> { UiState.Success(it) }
+                .catchFirestore("observeAllDriverApplications")
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+        } else {
+            MutableStateFlow<UiState<List<DriverApplication>>>(UiState.Success(emptyList())).asStateFlow()
+        }
+
+    val isDriverApproved: StateFlow<Boolean> =
+        myDriverApplication
+            .map { state ->
+                isAdmin || (state as? UiState.Success)?.data?.let {
+                    DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.APPROVED
+                } == true
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), isAdmin)
+
     val privateInfo: StateFlow<UiState<PrivateUserInfo?>> =
         repository.observePrivateInfo(currentUserId)
             .map<PrivateUserInfo?, UiState<PrivateUserInfo?>> { UiState.Success(it) }
             .catchFirestore("observePrivateInfo")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val onlineDrivers: StateFlow<UiState<List<OnlineDriver>>> =
+        repository.observeOnlineDrivers(currentUserId)
+            .map<List<OnlineDriver>, UiState<List<OnlineDriver>>> { UiState.Success(it) }
+            .catchFirestore("observeOnlineDrivers")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val openRides: StateFlow<UiState<List<RideRequest>>> =
@@ -119,6 +165,36 @@ class TaxiViewModel(
             .map<List<ManualTrip>, UiState<List<ManualTrip>>> { UiState.Success(it) }
             .catchFirestore("observeManualTrips")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    init {
+        // Only publish drivers to /onlineDrivers after explicit admin approval
+        viewModelScope.launch {
+            combine(userProfile, isDriverApproved) { pState, approved -> pState to approved }
+                .collect { (state, approved) ->
+                    val profile = (state as? UiState.Success)?.data ?: return@collect
+                    val syncKey = "${approved}_${profile.role}_${profile.online}_${profile.taxiType}_${profile.taxiNumber}_${profile.preferredZone}_${profile.displayName}"
+                    if (syncKey != presenceSyncedForKey) {
+                        presenceSyncedForKey = syncKey
+                        repository.syncOnlineDriverPresence(profile, canGoOnline = approved)
+                    }
+                }
+        }
+        // Automatically move passenger to Active Ride tab the moment a driver accepts their open ride
+        viewModelScope.launch {
+            passengerRides.collect { state ->
+                val rides = (state as? UiState.Success)?.data ?: return@collect
+                val openRide = rides.firstOrNull { RideStatus.safeValueOf(it.status) == RideStatus.OPEN }
+                val acceptedNow = previousPassengerOpenRideId?.let { prevId ->
+                    rides.firstOrNull { it.id == prevId && RideStatus.safeValueOf(it.status).isActive }
+                }
+                if (acceptedNow != null) {
+                    emitMessage("قبل السائق ${acceptedNow.assignedDriverName.ifBlank { "طاكسي" }} رحلتك!")
+                    _selectedTab.value = TaxiTab.ACTIVE
+                }
+                previousPassengerOpenRideId = openRide?.id
+            }
+        }
+    }
 
     // Watch bids for passenger's latest OPEN ride request
     val passengerBidsForCurrentRide: StateFlow<List<RideBid>> =
@@ -197,11 +273,137 @@ class TaxiViewModel(
             )
     }
 
-    fun toggleOnline(online: Boolean) {
+    fun confirmOnboarding(
+        displayName: String,
+        phone: String,
+        role: UserRole,
+        taxiType: TaxiType,
+        taxiNumber: String,
+        vehicleModel: String,
+        preferredZone: String,
+        cinBase64: String?,
+        proCardBase64: String?,
+        trustLicenseBase64: String?
+    ) {
+        if (role == UserRole.DRIVER && !isAdmin) {
+            if (taxiNumber.trim().isEmpty()) {
+                _onboardingError.value = "يرجى إدخال رقم سيارة الأجرة"
+                return
+            }
+            if (cinBase64.isNullOrBlank() || proCardBase64.isNullOrBlank() || trustLicenseBase64.isNullOrBlank()) {
+                _onboardingError.value = "يرجى إرفاق صور البطاقة الوطنية وبطاقة السائق المهني ورخصة الثقة"
+                return
+            }
+        }
         viewModelScope.launch {
-            repository.setOnlineStatus(online)
+            _isBusy.value = true
+            _onboardingError.value = null
+            repository.createConfirmedProfile(
+                displayName = displayName,
+                email = initialEmail,
+                phone = phone,
+                role = role,
+                taxiType = taxiType,
+                taxiNumber = taxiNumber,
+                vehicleModel = vehicleModel,
+                preferredZone = preferredZone,
+                isAdminAccount = isAdmin,
+                cinBase64 = cinBase64,
+                proCardBase64 = proCardBase64,
+                trustLicenseBase64 = trustLicenseBase64
+            ).onSuccess {
+                _selectedTab.value = TaxiTab.RADAR
+                emitMessage(
+                    when {
+                        role == UserRole.PASSENGER -> "مرحباً بك! يمكنك الآن رؤية السائقين وطلب رحلتك"
+                        isAdmin -> "مرحباً بك في حساب الإدارة!"
+                        else -> "تم إرسال طلبك ووثائقك بنجاح — بانتظار موافقة مسؤول التطبيق"
+                    }
+                )
+            }.onFailure {
+                val msg = friendlyFirestoreErrorMessage(it)
+                _onboardingError.value = msg
+                emitMessage(msg)
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun submitDriverVerification(
+        displayName: String,
+        phone: String,
+        taxiType: TaxiType,
+        taxiNumber: String,
+        vehicleModel: String,
+        preferredZone: String,
+        cinBase64: String?,
+        proCardBase64: String?,
+        trustLicenseBase64: String?
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val existing = (myDriverApplication.value as? UiState.Success)?.data
+            repository.submitDriverApplication(
+                displayName = displayName,
+                phone = phone,
+                email = initialEmail,
+                taxiType = taxiType,
+                taxiNumber = taxiNumber,
+                vehicleModel = vehicleModel,
+                preferredZone = preferredZone,
+                cinBase64 = cinBase64,
+                proCardBase64 = proCardBase64,
+                trustLicenseBase64 = trustLicenseBase64,
+                existingApp = existing
+            ).onSuccess {
+                emitMessage("تم إرسال وثائقك بنجاح! طلبك الآن قيد مراجعة الإدارة")
+            }.onFailure {
+                emitMessage(friendlyFirestoreErrorMessage(it))
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun loadDriverDocs(driverId: String) {
+        viewModelScope.launch {
+            _isLoadingDocs.value = true
+            _selectedDriverDocs.value = null
+            repository.fetchDriverDocImages(driverId)
+                .onSuccess { _selectedDriverDocs.value = it }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isLoadingDocs.value = false
+        }
+    }
+
+    fun clearDriverDocs() {
+        _selectedDriverDocs.value = null
+    }
+
+    fun reviewDriverApplication(driverId: String, decision: DriverApprovalStatus, note: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.reviewDriverApplication(driverId, decision, note)
                 .onSuccess {
-                    emitMessage(if (online) "أصبحت الآن متصلاً ومستعداً لاستقبال الطلبات" else "تم تحويل حالتك إلى غير متصل")
+                    emitMessage(
+                        if (decision == DriverApprovalStatus.APPROVED) "تمت الموافقة على السائق وتفعيل حسابه بنجاح!"
+                        else "تم رفض طلب السائق وإرسال ملاحظتك إليه"
+                    )
+                }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleOnline(online: Boolean) {
+        if (online && !isDriverApproved.value) {
+            emitMessage("لا يمكنك الاتصال قبل موافقة الإدارة على وثائقك")
+            return
+        }
+        viewModelScope.launch {
+            repository.setOnlineStatus(online, currentProfileOrDefault(), canGoOnline = isDriverApproved.value)
+                .onSuccess {
+                    emitMessage(if (online) "أصبحت الآن متصلاً وتظهر للركاب في الناظور" else "تم تحويل حالتك إلى غير متصل")
                 }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
         }
@@ -209,11 +411,13 @@ class TaxiViewModel(
 
     fun switchRole(role: UserRole) {
         viewModelScope.launch {
-            repository.switchRole(role)
+            repository.switchRole(role, currentProfileOrDefault(), canGoOnline = isDriverApproved.value)
                 .onSuccess {
                     emitMessage(
-                        if (role == UserRole.DRIVER) "تم التبديل إلى وضع السائق"
-                        else "تم التبديل إلى وضع الراكب (لطلب طاكسي)"
+                        if (role == UserRole.DRIVER) {
+                            if (isDriverApproved.value) "تم التبديل إلى وضع السائق"
+                            else "يرجى إكمال وثائق السائق وانتظار موافقة الإدارة"
+                        } else "تم التبديل إلى وضع الراكب (لطلب طاكسي)"
                     )
                     _selectedTab.value = TaxiTab.RADAR
                 }
@@ -222,6 +426,10 @@ class TaxiViewModel(
     }
 
     fun acceptRideAtOffer(ride: RideRequest) {
+        if (!isDriverApproved.value) {
+            emitMessage("حساب السائق قيد المراجعة — لا يمكن قبول الرحلات قبل موافقة الإدارة")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             repository.acceptRideAtOfferedFare(ride, currentProfileOrDefault())
@@ -279,22 +487,64 @@ class TaxiViewModel(
         }
     }
 
+    fun updateUserLocation(point: GeoPoint) {
+        _userLocation.value = point
+        val profile = (userProfile.value as? UiState.Success)?.data ?: return
+        if (isDriverApproved.value && UserRole.safeValueOf(profile.role) == UserRole.DRIVER && profile.online) {
+            viewModelScope.launch {
+                repository.updateOnlineDriverLocation(point.latitude, point.longitude)
+            }
+        }
+    }
+
+    fun showMessage(message: String) {
+        emitMessage(message)
+    }
+
     fun createPassengerRide(
-        pickup: NadorLandmark,
-        dropoff: NadorLandmark,
+        pickupArea: String,
+        pickupKey: String,
+        pickupLat: Double?,
+        pickupLng: Double?,
+        dropoffArea: String,
+        dropoffKey: String,
+        dropoffLat: Double?,
+        dropoffLng: Double?,
+        distanceKm: Double,
         taxiType: TaxiType,
         passengersCount: Long,
         offeredFareDh: Long,
         note: String
     ) {
-        if (pickup.key == dropoff.key) {
+        val cleanPickup = pickupArea.trim()
+        val cleanDropoff = dropoffArea.trim()
+        if (cleanPickup.isEmpty() || cleanDropoff.isEmpty()) {
+            emitMessage("يرجى تحديد نقطة الانطلاق والوجهة")
+            return
+        }
+        if (cleanPickup.equals(cleanDropoff, ignoreCase = true) && pickupKey != "CUSTOM" && pickupKey == dropoffKey) {
             emitMessage("يرجى اختيار وجهة مختلفة عن نقطة الانطلاق")
             return
         }
         viewModelScope.launch {
             _isBusy.value = true
             val name = currentProfileOrDefault().displayName.ifBlank { "راكب" }
-            repository.createRideRequest(name, pickup, dropoff, taxiType, passengersCount, offeredFareDh, note)
+            repository.createRideRequest(
+                passengerName = name,
+                pickupArea = cleanPickup,
+                pickupKey = pickupKey,
+                pickupLat = pickupLat,
+                pickupLng = pickupLng,
+                dropoffArea = cleanDropoff,
+                dropoffKey = dropoffKey,
+                dropoffLat = dropoffLat,
+                dropoffLng = dropoffLng,
+                distanceKm = distanceKm,
+                taxiType = taxiType,
+                passengersCount = passengersCount,
+                offeredFareDh = offeredFareDh,
+                note = note
+            )
                 .onSuccess {
                     emitMessage("تم نشر طلبك بنجاح! بانتظار عروض السائقين")
                 }
@@ -380,7 +630,8 @@ class TaxiViewModel(
                 licenseNumber = licenseNumber,
                 vehicleModel = vehicleModel,
                 preferredZone = preferredZone,
-                online = online
+                online = online,
+                canGoOnline = isDriverApproved.value
             )
             val phoneRes = repository.updatePrivatePhone(phone, initialEmail)
             if (profileRes.isSuccess && phoneRes.isSuccess) {
