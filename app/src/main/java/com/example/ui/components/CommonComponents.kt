@@ -904,13 +904,12 @@ fun CreateRideBottomSheet(
                                     }
                                 }
                             }
-                            val finalDist = if (pickupLat != null && pickupLng != null && dropoffLat != null && dropoffLng != null) {
-                                com.example.location.LocationHelper.distanceKm(
-                                    pickupLat!!,
-                                    pickupLng!!,
-                                    dropoffLat!!,
-                                    dropoffLng!!
-                                )
+                            val pLat = pickupLat
+                            val pLng = pickupLng
+                            val dLat = dropoffLat
+                            val dLng = dropoffLng
+                            val finalDist = if (pLat != null && pLng != null && dLat != null && dLng != null) {
+                                com.example.location.LocationHelper.distanceKm(pLat, pLng, dLat, dLng)
                             } else {
                                 NadorLocations.estimateDistanceKm(pickupKey, dropoffKey)
                             }

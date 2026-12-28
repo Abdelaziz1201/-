@@ -37,6 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import android.content.pm.PackageManager
+import android.util.Log
 import com.example.BuildConfig
 import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
@@ -45,7 +48,11 @@ import com.example.data.TaxiType
 import com.example.location.GeoPoint
 import com.example.location.LocationHelper
 import com.example.ui.theme.TaxiNadorThemeExtras
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.MapsInitializer
+import com.google.android.gms.maps.model.BitmapDescriptor
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
@@ -55,9 +62,9 @@ import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberUpdatedMarkerState
 import kotlinx.coroutines.launch
 
 data class FocusedRoutePoints(
@@ -97,10 +104,39 @@ private const val DARK_MAP_STYLE_JSON = """
 ]
 """
 
-fun isGoogleMapsApiKeyConfigured(): Boolean {
-    val key = BuildConfig.MAPS_API_KEY
-    return key.isNotBlank() && key != "MY_MAPS_API_KEY" && !key.startsWith("MY_")
+private fun isValidMapsKey(raw: String?): Boolean {
+    val key = raw?.trim().orEmpty()
+    return key.length >= 15 &&
+        key != "MY_MAPS_API_KEY" &&
+        !key.startsWith("MY_") &&
+        !key.contains(" ") &&
+        !key.contains("\n")
 }
+
+fun isGoogleMapsApiKeyConfigured(context: Context? = null): Boolean {
+    if (!isValidMapsKey(BuildConfig.MAPS_API_KEY)) return false
+    if (context == null) return true
+    return try {
+        @Suppress("DEPRECATION")
+        val appInfo = context.packageManager.getApplicationInfo(
+            context.packageName,
+            PackageManager.GET_META_DATA
+        )
+        val manifestKey = appInfo.metaData?.getString("com.google.android.geo.API_KEY")
+        isValidMapsKey(manifestKey)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun isGooglePlayServicesReady(context: Context): Boolean = try {
+    GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+} catch (_: Exception) {
+    false
+}
+
+private fun safeDefaultMarker(hue: Float): BitmapDescriptor? =
+    runCatching { BitmapDescriptorFactory.defaultMarker(hue) }.getOrNull()
 
 @Composable
 fun NadorGoogleMap(
@@ -119,7 +155,31 @@ fun NadorGoogleMap(
     val scope = rememberCoroutineScope()
     val brand = TaxiNadorThemeExtras.brandColors
     val colorScheme = MaterialTheme.colorScheme
-    val mapsReady = remember { isGoogleMapsApiKeyConfigured() }
+    val mapsReady = remember(context) {
+        isGoogleMapsApiKeyConfigured(context) && isGooglePlayServicesReady(context)
+    }
+
+    var mapsInitialized by remember { mutableStateOf(false) }
+    var mapInitFailed by remember { mutableStateOf(false) }
+    var mapLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(mapsReady) {
+        if (!mapsReady) return@LaunchedEffect
+        try {
+            val initStatus = MapsInitializer.initialize(
+                context.applicationContext,
+                MapsInitializer.Renderer.LATEST
+            ) {
+                mapsInitialized = true
+            }
+            if (initStatus != ConnectionResult.SUCCESS) {
+                mapInitFailed = true
+            }
+        } catch (t: Throwable) {
+            Log.e("NadorGoogleMap", "Failed to initialize Google Maps SDK", t)
+            mapInitFailed = true
+        }
+    }
 
     var hasLocationPermission by remember {
         mutableStateOf(LocationHelper.hasLocationPermission(context))
@@ -139,10 +199,15 @@ fun NadorGoogleMap(
         isLocating = false
         if (point != null) {
             onLocationDetected(point)
-            if (mapsReady) {
-                cameraPositionState.animate(
-                    CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 15.2f)
-                )
+            if (mapsReady && mapsInitialized && !mapInitFailed && mapLoaded) {
+                runCatching {
+                    cameraPositionState.animate(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(point.latitude, point.longitude),
+                            15.2f
+                        )
+                    )
+                }
             }
         } else {
             onLocationError("تعذر الحصول على موقع GPS. تأكد من تفعيل خدمة الموقع.")
@@ -176,7 +241,12 @@ fun NadorGoogleMap(
         }
     }
 
-    if (!mapsReady) {
+    if (!mapsReady || mapInitFailed || !mapsInitialized) {
+        val hintText = when {
+            !isGoogleMapsApiKeyConfigured(context) -> "أضف MAPS_API_KEY لتفعيل خرائط Google الحية"
+            mapInitFailed || !mapsReady -> "تم تفعيل الخريطة البديلة لعدم توفر خرائط Google"
+            else -> "جارٍ تجهيز خرائط Google..."
+        }
         Box(modifier = modifier) {
             NadorRadarMap(
                 rides = rides,
@@ -187,7 +257,6 @@ fun NadorGoogleMap(
                 focusedRoute = focusedRoute?.let { it.pickupKey to it.dropoffKey },
                 modifier = Modifier.fillMaxSize()
             )
-            // Subtle hint that live Google Maps tiles activate once MAPS_API_KEY is added
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = colorScheme.surface.copy(alpha = 0.92f),
@@ -207,7 +276,7 @@ fun NadorGoogleMap(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "أضف MAPS_API_KEY لتفعيل خرائط Google الحية",
+                        text = hintText,
                         style = MaterialTheme.typography.labelSmall,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -227,13 +296,30 @@ fun NadorGoogleMap(
     val darkMapStyle = remember {
         runCatching { MapStyleOptions(DARK_MAP_STYLE_JSON) }.getOrNull()
     }
+    val canShowMyLocation = hasLocationPermission && LocationHelper.hasLocationPermission(context)
 
-    LaunchedEffect(focusedRoute) {
-        if (focusedRoute != null) {
-            val p1 = focusedRoute.resolvePickupLatLng()
-            val p2 = focusedRoute.resolveDropoffLatLng()
-            val bounds = LatLngBounds.builder().include(p1).include(p2).build()
+    val greenIcon = remember(mapLoaded) {
+        if (mapLoaded) safeDefaultMarker(BitmapDescriptorFactory.HUE_GREEN) else null
+    }
+    val redIcon = remember(mapLoaded) {
+        if (mapLoaded) safeDefaultMarker(BitmapDescriptorFactory.HUE_RED) else null
+    }
+    val azureIcon = remember(mapLoaded) {
+        if (mapLoaded) safeDefaultMarker(BitmapDescriptorFactory.HUE_AZURE) else null
+    }
+    val yellowIcon = remember(mapLoaded) {
+        if (mapLoaded) safeDefaultMarker(BitmapDescriptorFactory.HUE_YELLOW) else null
+    }
+    val cyanIcon = remember(mapLoaded) {
+        if (mapLoaded) safeDefaultMarker(BitmapDescriptorFactory.HUE_CYAN) else null
+    }
+
+    LaunchedEffect(focusedRoute, mapLoaded) {
+        if (mapLoaded && focusedRoute != null) {
             runCatching {
+                val p1 = focusedRoute.resolvePickupLatLng()
+                val p2 = focusedRoute.resolveDropoffLatLng()
+                val bounds = LatLngBounds.builder().include(p1).include(p2).build()
                 cameraPositionState.animate(CameraUpdateFactory.newLatLngBounds(bounds, 90))
             }
         }
@@ -253,7 +339,7 @@ fun NadorGoogleMap(
                     .testTag("google_map_view"),
                 cameraPositionState = cameraPositionState,
                 properties = MapProperties(
-                    isMyLocationEnabled = hasLocationPermission,
+                    isMyLocationEnabled = canShowMyLocation,
                     mapStyleOptions = darkMapStyle
                 ),
                 uiSettings = MapUiSettings(
@@ -261,80 +347,94 @@ fun NadorGoogleMap(
                     zoomControlsEnabled = false,
                     compassEnabled = true,
                     mapToolbarEnabled = false
-                )
+                ),
+                onMapLoaded = { mapLoaded = true }
             ) {
-                if (focusedRoute != null) {
-                    val pickupPt = focusedRoute.resolvePickupLatLng()
-                    val dropoffPt = focusedRoute.resolveDropoffLatLng()
-                    Polyline(
-                        points = listOf(pickupPt, dropoffPt),
-                        color = colorScheme.primary,
-                        width = 10f
-                    )
-                    Marker(
-                        state = MarkerState(position = pickupPt),
-                        title = "الانطلاق",
-                        snippet = focusedRoute.pickupLabel,
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN)
-                    )
-                    Marker(
-                        state = MarkerState(position = dropoffPt),
-                        title = "الوجهة",
-                        snippet = focusedRoute.dropoffLabel,
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED)
-                    )
-                } else if (showDriversMode) {
-                    onlineDrivers.take(20).forEach { driver ->
-                        val pos = if (driver.lat != null && driver.lng != null) {
-                            LatLng(driver.lat, driver.lng)
-                        } else {
-                            val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.all.first()
-                            LatLng(lm.lat, lm.lng)
-                        }
-                        val taxiType = TaxiType.safeValueOf(driver.taxiType)
-                        Marker(
-                            state = MarkerState(position = pos),
-                            title = driver.displayName.ifBlank { "سائق طاكسي" },
-                            snippet = "${taxiType.labelAr} • ${driver.preferredZone}",
-                            icon = BitmapDescriptorFactory.defaultMarker(
-                                if (taxiType == TaxiType.PETIT) BitmapDescriptorFactory.HUE_RED
-                                else BitmapDescriptorFactory.HUE_AZURE
+                if (mapLoaded) {
+                    if (focusedRoute != null) {
+                        val pickupPt = focusedRoute.resolvePickupLatLng()
+                        val dropoffPt = focusedRoute.resolveDropoffLatLng()
+                        Polyline(
+                            points = listOf(pickupPt, dropoffPt),
+                            color = colorScheme.primary,
+                            width = 10f
+                        )
+                        androidx.compose.runtime.key("pickup_${focusedRoute.pickupKey}") {
+                            Marker(
+                                state = rememberUpdatedMarkerState(position = pickupPt),
+                                title = "الانطلاق",
+                                snippet = focusedRoute.pickupLabel,
+                                icon = greenIcon
                             )
-                        )
-                    }
-                } else {
-                    rides.take(20).forEach { ride ->
-                        val pos = if (ride.pickupLat != null && ride.pickupLng != null) {
-                            LatLng(ride.pickupLat, ride.pickupLng)
-                        } else {
-                            val lm = NadorLocations.find(ride.pickupKey) ?: NadorLocations.all.first()
-                            LatLng(lm.lat, lm.lng)
                         }
-                        val isSelected = ride.id == selectedRideId
-                        Marker(
-                            state = MarkerState(position = pos),
-                            title = "${ride.offeredFareDh} د.م. • ${ride.passengerName}",
-                            snippet = "${ride.pickupArea} ← ${ride.dropoffArea}",
-                            icon = BitmapDescriptorFactory.defaultMarker(
-                                if (isSelected) BitmapDescriptorFactory.HUE_YELLOW
-                                else if (TaxiType.safeValueOf(ride.taxiType) == TaxiType.PETIT) BitmapDescriptorFactory.HUE_RED
-                                else BitmapDescriptorFactory.HUE_CYAN
-                            ),
-                            onClick = {
-                                onRidePinClick(ride)
-                                false
+                        androidx.compose.runtime.key("dropoff_${focusedRoute.dropoffKey}") {
+                            Marker(
+                                state = rememberUpdatedMarkerState(position = dropoffPt),
+                                title = "الوجهة",
+                                snippet = focusedRoute.dropoffLabel,
+                                icon = redIcon
+                            )
+                        }
+                    } else if (showDriversMode) {
+                        onlineDrivers.take(20).forEachIndexed { index, driver ->
+                            val markerKey = driver.driverId.ifBlank { "driver_$index" }
+                            val pos = if (driver.lat != null && driver.lng != null) {
+                                LatLng(driver.lat, driver.lng)
+                            } else {
+                                val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.all.first()
+                                LatLng(lm.lat, lm.lng)
                             }
-                        )
+                            val taxiType = TaxiType.safeValueOf(driver.taxiType)
+                            androidx.compose.runtime.key(markerKey) {
+                                Marker(
+                                    state = rememberUpdatedMarkerState(position = pos),
+                                    title = driver.displayName.ifBlank { "سائق طاكسي" },
+                                    snippet = "${taxiType.labelAr} • ${driver.preferredZone}",
+                                    icon = if (taxiType == TaxiType.PETIT) redIcon else azureIcon
+                                )
+                            }
+                        }
+                    } else {
+                        rides.take(20).forEachIndexed { index, ride ->
+                            val markerKey = ride.id.ifBlank { "ride_$index" }
+                            val pos = if (ride.pickupLat != null && ride.pickupLng != null) {
+                                LatLng(ride.pickupLat, ride.pickupLng)
+                            } else {
+                                val lm = NadorLocations.find(ride.pickupKey) ?: NadorLocations.all.first()
+                                LatLng(lm.lat, lm.lng)
+                            }
+                            val isSelected = ride.id == selectedRideId
+                            androidx.compose.runtime.key(markerKey) {
+                                Marker(
+                                    state = rememberUpdatedMarkerState(position = pos),
+                                    title = "${ride.offeredFareDh} د.م. • ${ride.passengerName}",
+                                    snippet = "${ride.pickupArea} ← ${ride.dropoffArea}",
+                                    icon = when {
+                                        isSelected -> yellowIcon
+                                        TaxiType.safeValueOf(ride.taxiType) == TaxiType.PETIT -> redIcon
+                                        else -> cyanIcon
+                                    },
+                                    onClick = {
+                                        onRidePinClick(ride)
+                                        false
+                                    }
+                                )
+                            }
+                        }
                     }
-                }
 
-                // Show user GPS marker if myLocationEnabled is false but userLocation was captured
-                if (!hasLocationPermission && userLocation != null) {
-                    Marker(
-                        state = MarkerState(position = LatLng(userLocation.latitude, userLocation.longitude)),
-                        title = "موقعك الحالي",
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN)
-                    )
+                    // Show user GPS marker if myLocationEnabled is false but userLocation was captured
+                    if (!canShowMyLocation && userLocation != null) {
+                        androidx.compose.runtime.key("user_location") {
+                            Marker(
+                                state = rememberUpdatedMarkerState(
+                                    position = LatLng(userLocation.latitude, userLocation.longitude)
+                                ),
+                                title = "موقعك الحالي",
+                                icon = greenIcon
+                            )
+                        }
+                    }
                 }
             }
 

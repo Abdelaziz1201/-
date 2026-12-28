@@ -65,10 +65,16 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          if ! keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android > /tmp/keystore_info.txt 2>&1; then
+            echo "::error::Invalid debug.keystore! Your DEBUG_KEYSTORE_BASE64 secret is corrupted or incomplete. Please delete and re-paste it cleanly."
+            cat /tmp/keystore_info.txt || true
+            exit 1
+          fi
           echo "### Signing Certificate Fingerprints (for Firebase Google Sign-In)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E "SHA1:|SHA256:" /tmp/keystore_info.txt >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          rm -f /tmp/keystore_info.txt
 
       - name: Restore google-services.json
         env:
