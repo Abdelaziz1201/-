@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.audio.RideSoundManager
 import com.example.auth.signOut
 import com.example.data.AdminConfig
 import com.example.data.DriverApprovalStatus
@@ -173,11 +174,20 @@ private fun AuthenticatedTaxiApp(
     val passengerRidesState by viewModel.passengerRides.collectAsStateWithLifecycle()
     val driverBidsState by viewModel.driverBids.collectAsStateWithLifecycle()
     val passengerBids by viewModel.passengerBidsForCurrentRide.collectAsStateWithLifecycle()
+    val activeRideMessages by viewModel.activeRideMessages.collectAsStateWithLifecycle()
+    val isSendingMessage by viewModel.isSendingMessage.collectAsStateWithLifecycle()
     val earningsEntries by viewModel.earningsEntries.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        RideSoundManager.ensureLoaded(context)
+        viewModel.soundEvent.collect { event ->
+            RideSoundManager.play(context, event)
         }
     }
 
@@ -238,11 +248,20 @@ private fun AuthenticatedTaxiApp(
     val profile = (profileState as? UiState.Success)?.data
     val myDriverApp = (myDriverAppState as? UiState.Success)?.data
     val privateInfo = (privateInfoState as? UiState.Success)?.data
-    val visibleTabs = remember(isAdmin) {
-        TaxiTab.entries.filter { it != TaxiTab.ADMIN || isAdmin }
-    }
     val activeRole = UserRole.safeValueOf(profile?.role)
+    val visibleTabs = remember(isAdmin, activeRole) {
+        TaxiTab.entries.filter { tab ->
+            (tab != TaxiTab.ADMIN || isAdmin) &&
+                (tab != TaxiTab.EARNINGS || activeRole == UserRole.DRIVER)
+        }
+    }
     val needsDriverVerification = activeRole == UserRole.DRIVER && !isDriverApproved
+
+    LaunchedEffect(activeRole, selectedTab) {
+        if (activeRole != UserRole.DRIVER && selectedTab == TaxiTab.EARNINGS) {
+            viewModel.selectTab(TaxiTab.RADAR)
+        }
+    }
 
     // Back press on secondary tabs navigates back to Live Radar
     BackHandler(enabled = selectedTab != TaxiTab.RADAR) {
@@ -383,6 +402,11 @@ private fun AuthenticatedTaxiApp(
                                     passengerRidesState = passengerRidesState,
                                     driverBidsState = driverBidsState,
                                     isBusy = isBusy,
+                                    onlineDriversState = onlineDriversState,
+                                    currentUserId = currentUserId,
+                                    chatMessages = activeRideMessages,
+                                    isSendingMessage = isSendingMessage,
+                                    onSendChatMessage = viewModel::sendChatMessage,
                                     userLocation = userLocation,
                                     onLocationDetected = viewModel::updateUserLocation,
                                     onLocationMessage = viewModel::showMessage,
@@ -392,11 +416,13 @@ private fun AuthenticatedTaxiApp(
                                 )
                             }
 
-                            TaxiTab.EARNINGS -> EarningsScreen(
-                                entries = earningsEntries,
-                                onAddManualTrip = viewModel::addManualTrip,
-                                onDeleteManualTrip = viewModel::deleteManualTrip
-                            )
+                            TaxiTab.EARNINGS -> if (activeRole == UserRole.DRIVER) {
+                                EarningsScreen(
+                                    entries = earningsEntries,
+                                    onAddManualTrip = viewModel::addManualTrip,
+                                    onDeleteManualTrip = viewModel::deleteManualTrip
+                                )
+                            }
 
                             TaxiTab.ADMIN -> if (isAdmin) {
                                 AdminApprovalScreen(

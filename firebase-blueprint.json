@@ -158,6 +158,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["driverId", "docType", "imageBase64", "mimeType", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time in-ride chat message exchanged between passenger and assigned driver.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string" },
+        "passengerId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["DRIVER", "PASSENGER"] },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rideId", "passengerId", "driverId", "senderId", "senderName", "senderRole", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -192,6 +208,10 @@
     "/driverApplications/{driverId}/docs/{docType}": {
       "schema": { "$ref": "#/entities/DriverDocImage" },
       "description": "Private compressed driver documents (CIN, pro card, trust license)."
+    },
+    "/rideRequests/{rideId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Participant-only immutable real-time chat messages during an active ride."
     }
   }
 }

@@ -241,3 +241,17 @@ data class EarningsEntry(
     val sourceLabel: String, // "تطبيق" or "شارع"
     val timestampMillis: Long
 )
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val rideId: String = "",
+    val passengerId: String = "",
+    val driverId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderRole: String = UserRole.PASSENGER.name,
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)

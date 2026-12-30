@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +41,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.NadorLocations
@@ -58,6 +67,7 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapUiSettings
@@ -148,6 +158,8 @@ fun NadorGoogleMap(
     showDriversMode: Boolean = false,
     focusedRoute: FocusedRoutePoints? = null,
     userLocation: GeoPoint? = null,
+    trackedDriverLocation: GeoPoint? = null,
+    trackedDriverLabel: String? = null,
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationError: (String) -> Unit = {}
 ) {
@@ -181,10 +193,27 @@ fun NadorGoogleMap(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var hasLocationPermission by remember {
         mutableStateOf(LocationHelper.hasLocationPermission(context))
     }
+    var isGpsEnabled by remember {
+        mutableStateOf(LocationHelper.isLocationServiceEnabled(context))
+    }
+    var hasAutoCenteredOnUser by remember { mutableStateOf(false) }
     var isLocating by remember { mutableStateOf(false) }
+
+    // Refresh permission and GPS toggle state whenever user returns from Settings
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasLocationPermission = LocationHelper.hasLocationPermission(context)
+                isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val nadorCenter = remember {
         LatLng(LocationHelper.NADOR_CENTER.latitude, LocationHelper.NADOR_CENTER.longitude)
@@ -193,12 +222,50 @@ fun NadorGoogleMap(
         position = CameraPosition.fromLatLngZoom(nadorCenter, 13.0f)
     }
 
+    // Continuous foreground live GPS tracking while this map screen is visible
+    LaunchedEffect(hasLocationPermission, isGpsEnabled, context) {
+        if (!hasLocationPermission || !isGpsEnabled) return@LaunchedEffect
+        LocationHelper.observeLocationUpdates(context).collect { point ->
+            onLocationDetected(point)
+            if (
+                !hasAutoCenteredOnUser &&
+                focusedRoute == null &&
+                mapsReady &&
+                mapsInitialized &&
+                !mapInitFailed &&
+                mapLoaded
+            ) {
+                hasAutoCenteredOnUser = true
+                runCatching {
+                    cameraPositionState.animate(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(point.latitude, point.longitude),
+                            14.8f
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun locateAndCenter() {
         isLocating = true
+        isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+        if (!isGpsEnabled) {
+            isLocating = false
+            onLocationError("خدمة الموقع (GPS) غير مفعّلة في الهاتف. يرجى تشغيلها.")
+            runCatching {
+                val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
+            return
+        }
         val point = LocationHelper.fetchCurrentLocation(context)
         isLocating = false
         if (point != null) {
             onLocationDetected(point)
+            hasAutoCenteredOnUser = true
             if (mapsReady && mapsInitialized && !mapInitFailed && mapLoaded) {
                 runCatching {
                     cameraPositionState.animate(
@@ -210,7 +277,7 @@ fun NadorGoogleMap(
                 }
             }
         } else {
-            onLocationError("تعذر الحصول على موقع GPS. تأكد من تفعيل خدمة الموقع.")
+            onLocationError("تعذر الحصول على إشارة GPS. تأكد من تفعيل الموقع بالهاتف.")
         }
     }
 
@@ -220,16 +287,18 @@ fun NadorGoogleMap(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         hasLocationPermission = granted
+        isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
         if (granted) {
             scope.launch { locateAndCenter() }
         } else {
-            onLocationError("تم رفض إذن الموقع. يمكنك إدخال المكان كتابةً أو اختيار الحي يدوياً.")
+            onLocationError("تم رفض إذن الموقع. يمكنك تفعيله من الإعدادات لتتبع GPS.")
         }
     }
 
     fun requestGps() {
-        if (LocationHelper.hasLocationPermission(context)) {
-            hasLocationPermission = true
+        val granted = LocationHelper.hasLocationPermission(context)
+        hasLocationPermission = granted
+        if (granted) {
             scope.launch { locateAndCenter() }
         } else {
             permissionLauncher.launch(
@@ -241,10 +310,21 @@ fun NadorGoogleMap(
         }
     }
 
+    val isGpsTracking = hasLocationPermission && isGpsEnabled
+    val gpsStatusLabel = when {
+        !hasLocationPermission -> "فعّل GPS"
+        !isGpsEnabled -> "GPS متوقف"
+        userLocation != null -> {
+            val acc = userLocation.accuracyMeters?.toInt()
+            if (acc != null && acc > 0) "GPS مباشر (±${acc}م)" else "GPS مباشر"
+        }
+        else -> "جارٍ تحديد GPS..."
+    }
+
     if (!mapsReady || mapInitFailed || !mapsInitialized) {
         val hintText = when {
             !isGoogleMapsApiKeyConfigured(context) -> "أضف MAPS_API_KEY لتفعيل خرائط Google الحية"
-            mapInitFailed || !mapsReady -> "تم تفعيل الخريطة البديلة لعدم توفر خرائط Google"
+            mapInitFailed || !mapsReady -> "خريطة الناظور المدمجة مع تتبع GPS"
             else -> "جارٍ تجهيز خرائط Google..."
         }
         Box(modifier = modifier) {
@@ -255,6 +335,12 @@ fun NadorGoogleMap(
                 onlineDrivers = onlineDrivers,
                 showDriversMode = showDriversMode,
                 focusedRoute = focusedRoute?.let { it.pickupKey to it.dropoffKey },
+                userLocation = userLocation,
+                trackedDriverLocation = trackedDriverLocation,
+                trackedDriverLabel = trackedDriverLabel,
+                isGpsTracking = isGpsTracking,
+                gpsStatusLabel = gpsStatusLabel,
+                onGpsChipClick = ::requestGps,
                 modifier = Modifier.fillMaxSize()
             )
             Surface(
@@ -284,6 +370,7 @@ fun NadorGoogleMap(
             }
             GpsFloatingButton(
                 isLocating = isLocating,
+                isTracking = isGpsTracking && userLocation != null,
                 onClick = ::requestGps,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -423,6 +510,34 @@ fun NadorGoogleMap(
                         }
                     }
 
+                    // Soft live GPS accuracy halo on Google Map
+                    if (userLocation != null) {
+                        val userLatLng = LatLng(userLocation.latitude, userLocation.longitude)
+                        Circle(
+                            center = userLatLng,
+                            radius = (userLocation.accuracyMeters ?: 35f).toDouble().coerceIn(20.0, 250.0),
+                            fillColor = Color(0xFF2196F3).copy(alpha = 0.14f),
+                            strokeColor = Color(0xFF2196F3).copy(alpha = 0.55f),
+                            strokeWidth = 2f
+                        )
+                    }
+
+                    // Show tracked active driver marker during an active ride
+                    if (trackedDriverLocation != null) {
+                        androidx.compose.runtime.key("tracked_driver_live") {
+                            Marker(
+                                state = rememberUpdatedMarkerState(
+                                    position = LatLng(
+                                        trackedDriverLocation.latitude,
+                                        trackedDriverLocation.longitude
+                                    )
+                                ),
+                                title = trackedDriverLabel ?: "موقع السائق المباشر",
+                                icon = azureIcon
+                            )
+                        }
+                    }
+
                     // Show user GPS marker if myLocationEnabled is false but userLocation was captured
                     if (!canShowMyLocation && userLocation != null) {
                         androidx.compose.runtime.key("user_location") {
@@ -459,8 +574,49 @@ fun NadorGoogleMap(
                 )
             }
 
+            // Live GPS Status Pill (Top-End)
+            val gpsColor = when {
+                isGpsTracking && userLocation != null -> brand.emeraldOnline
+                isGpsTracking -> colorScheme.primary
+                else -> colorScheme.error
+            }
+            val gpsIcon = when {
+                isGpsTracking && userLocation != null -> Icons.Rounded.GpsFixed
+                isGpsTracking -> Icons.Rounded.GpsNotFixed
+                else -> Icons.Rounded.GpsOff
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.surface.copy(alpha = 0.92f),
+                onClick = ::requestGps,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .testTag("map_gps_status_chip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = gpsIcon,
+                        contentDescription = gpsStatusLabel,
+                        tint = gpsColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = gpsStatusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSurface
+                    )
+                }
+            }
+
             GpsFloatingButton(
                 isLocating = isLocating,
+                isTracking = isGpsTracking && userLocation != null,
                 onClick = ::requestGps,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -473,6 +629,7 @@ fun NadorGoogleMap(
 @Composable
 private fun GpsFloatingButton(
     isLocating: Boolean,
+    isTracking: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -494,9 +651,9 @@ private fun GpsFloatingButton(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.MyLocation,
+                    imageVector = if (isTracking) Icons.Rounded.GpsFixed else Icons.Rounded.MyLocation,
                     contentDescription = "تحديد موقعي عبر GPS",
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = if (isTracking) Color(0xFF2196F3) else MaterialTheme.colorScheme.primary
                 )
             }
         }

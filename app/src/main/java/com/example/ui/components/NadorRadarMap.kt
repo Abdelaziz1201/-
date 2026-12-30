@@ -12,13 +12,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +53,7 @@ import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
 import com.example.data.RideRequest
 import com.example.data.TaxiType
+import com.example.location.GeoPoint
 import com.example.ui.theme.TaxiNadorThemeExtras
 import kotlin.math.roundToInt
 
@@ -58,7 +66,13 @@ fun NadorRadarMap(
     onlineDrivers: List<OnlineDriver> = emptyList(),
     showDriversMode: Boolean = false,
     focusedRoute: Pair<String, String>? = null,
-    showWatermarkLabels: Boolean = true
+    showWatermarkLabels: Boolean = true,
+    userLocation: GeoPoint? = null,
+    trackedDriverLocation: GeoPoint? = null,
+    trackedDriverLabel: String? = null,
+    isGpsTracking: Boolean = false,
+    gpsStatusLabel: String? = null,
+    onGpsChipClick: (() -> Unit)? = null
 ) {
     val brand = TaxiNadorThemeExtras.brandColors
     val colorScheme = MaterialTheme.colorScheme
@@ -218,6 +232,32 @@ fun NadorRadarMap(
                         drawCircle(color = Color.White, radius = 4.5f, center = p2)
                     }
                 }
+                // Live User GPS pulsing blue halo on canvas
+                if (userLocation != null) {
+                    val (ux, uy) = NadorLocations.projectToMap(userLocation.latitude, userLocation.longitude)
+                    val userCenter = Offset(w * ux, h * uy)
+                    drawCircle(
+                        color = Color(0xFF2196F3).copy(alpha = (1f - pulse) * 0.34f),
+                        radius = 14f + pulse * 44f,
+                        center = userCenter
+                    )
+                    drawCircle(
+                        color = Color(0xFF2196F3).copy(alpha = 0.22f),
+                        radius = 20f,
+                        center = userCenter
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 10f,
+                        center = userCenter
+                    )
+                    drawCircle(
+                        color = Color(0xFF2196F3),
+                        radius = 7f,
+                        center = userCenter
+                    )
+                }
+
                 // Keep unused variable quiet
                 streetStroke.width
             }
@@ -285,17 +325,23 @@ fun NadorRadarMap(
             // Live Online Driver Taxi Pins (Passenger Radar mode)
             if (showDriversMode) {
                 onlineDrivers.take(10).forEachIndexed { idx, driver ->
-                    val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.find("CENTRE") ?: return@forEachIndexed
+                    val (mapX, mapY) = if (driver.lat != null && driver.lng != null) {
+                        NadorLocations.projectToMap(driver.lat, driver.lng)
+                    } else {
+                        val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.find("CENTRE") ?: return@forEachIndexed
+                        lm.mapX to lm.mapY
+                    }
                     val taxiType = TaxiType.safeValueOf(driver.taxiType)
-                    val jitterX = ((idx % 3) - 1) * 18
-                    val jitterY = ((idx / 3) - 1) * 14
+                    val hasRealGps = driver.lat != null && driver.lng != null
+                    val jitterX = if (hasRealGps) 0 else ((idx % 3) - 1) * 18
+                    val jitterY = if (hasRealGps) 0 else ((idx / 3) - 1) * 14
                     val pinColor = if (taxiType == TaxiType.PETIT) brand.petitRed else brand.grandTeal
                     Box(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
-                                    x = (lm.mapX * widthPx).roundToInt() - 28 + jitterX,
-                                    y = (lm.mapY * heightPx).roundToInt() - 28 + jitterY
+                                    x = (mapX * widthPx).roundToInt() - 28 + jitterX,
+                                    y = (mapY * heightPx).roundToInt() - 28 + jitterY
                                 )
                             }
                             .size(30.dp)
@@ -338,8 +384,79 @@ fun NadorRadarMap(
                 )
             }
 
-            // Taxi marker at pickup on focused route
-            if (focusedRoute != null) {
+            // Live GPS Status Pill (Top-End)
+            if (gpsStatusLabel != null) {
+                val gpsColor = when {
+                    isGpsTracking && userLocation != null -> brand.emeraldOnline
+                    isGpsTracking -> colorScheme.primary
+                    else -> colorScheme.error
+                }
+                val gpsIcon = when {
+                    isGpsTracking && userLocation != null -> Icons.Rounded.GpsFixed
+                    isGpsTracking -> Icons.Rounded.GpsNotFixed
+                    else -> Icons.Rounded.GpsOff
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colorScheme.surface.copy(alpha = 0.92f),
+                    onClick = { onGpsChipClick?.invoke() },
+                    enabled = onGpsChipClick != null,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = gpsIcon,
+                            contentDescription = gpsStatusLabel,
+                            tint = gpsColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = gpsStatusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // Tracked live driver marker during active ride (or pickup fallback)
+            if (trackedDriverLocation != null) {
+                val (dx, dy) = NadorLocations.projectToMap(
+                    trackedDriverLocation.latitude,
+                    trackedDriverLocation.longitude
+                )
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (dx * widthPx).roundToInt() - 32,
+                                y = (dy * heightPx).roundToInt() - 32
+                            )
+                        }
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.primary)
+                        .border(2.5.dp, Color.White, CircleShape)
+                        .semantics {
+                            contentDescription = trackedDriverLabel ?: "موقع السائق المباشر"
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocalTaxi,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else if (focusedRoute != null) {
                 val start = NadorLocations.find(focusedRoute.first)
                 if (start != null) {
                     Box(

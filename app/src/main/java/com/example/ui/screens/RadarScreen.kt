@@ -271,6 +271,17 @@ fun RadarScreen(
                 }
             } else null
 
+            val trackedDriver = if (role == UserRole.PASSENGER && passengerActiveRide?.assignedDriverId?.isNotBlank() == true) {
+                (onlineDriversState as? UiState.Success)?.data
+                    ?.firstOrNull { it.driverId == passengerActiveRide.assignedDriverId }
+            } else null
+            val trackedDriverPoint = trackedDriver?.let { d ->
+                if (d.lat != null && d.lng != null) GeoPoint(d.lat, d.lng) else null
+            }
+            val trackedDriverLabel = trackedDriver?.let { d ->
+                "السائق ${d.displayName.ifBlank { passengerActiveRide?.assignedDriverName.orEmpty().ifBlank { "طاكسي" } }}"
+            }
+
             NadorGoogleMap(
                 rides = filteredRides,
                 selectedRideId = selectedRideIdOnMap,
@@ -279,6 +290,8 @@ fun RadarScreen(
                 showDriversMode = role == UserRole.PASSENGER && passengerActiveRide == null,
                 focusedRoute = focusedRoute,
                 userLocation = userLocation,
+                trackedDriverLocation = trackedDriverPoint,
+                trackedDriverLabel = trackedDriverLabel,
                 onLocationDetected = onLocationDetected,
                 onLocationError = onLocationMessage,
                 modifier = Modifier

@@ -7,12 +7,20 @@ import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationManager
 import android.os.Build
+import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -26,7 +34,8 @@ import kotlin.math.sqrt
 
 data class GeoPoint(
     val latitude: Double,
-    val longitude: Double
+    val longitude: Double,
+    val accuracyMeters: Float? = null
 )
 
 data class ResolvedPlace(
@@ -58,6 +67,83 @@ object LocationHelper {
         return fine || coarse
     }
 
+    fun isLocationServiceEnabled(context: Context): Boolean = try {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        manager != null && (
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            )
+    } catch (_: Exception) {
+        false
+    }
+
+    @SuppressLint("MissingPermission")
+    fun observeLocationUpdates(
+        context: Context,
+        intervalMs: Long = 3500L,
+        minDistanceMeters: Float = 3f
+    ): Flow<GeoPoint> = callbackFlow {
+        if (!hasLocationPermission(context)) {
+            close()
+            return@callbackFlow
+        }
+        val appContext = context.applicationContext
+        val client = LocationServices.getFusedLocationProviderClient(appContext)
+
+        // Emit cached location immediately so UI shows a fix right away
+        try {
+            client.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null) {
+                    trySend(
+                        GeoPoint(
+                            latitude = loc.latitude,
+                            longitude = loc.longitude,
+                            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Safe to ignore; live updates will follow
+        }
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
+            .setMinUpdateIntervalMillis((intervalMs / 2L).coerceAtLeast(1500L))
+            .setMinUpdateDistanceMeters(minDistanceMeters)
+            .build()
+
+        val callback = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                val loc = result.lastLocation ?: return
+                trySend(
+                    GeoPoint(
+                        latitude = loc.latitude,
+                        longitude = loc.longitude,
+                        accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null
+                    )
+                )
+            }
+        }
+
+        try {
+            client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+        } catch (_: SecurityException) {
+            close()
+            return@callbackFlow
+        } catch (_: Exception) {
+            close()
+            return@callbackFlow
+        }
+
+        awaitClose {
+            try {
+                client.removeLocationUpdates(callback)
+            } catch (_: Exception) {
+                // Ignored during teardown
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun fetchCurrentLocation(context: Context): GeoPoint? {
         if (!hasLocationPermission(context)) return null
@@ -69,12 +155,24 @@ object LocationHelper {
                 tokenSource.token
             ).await()
             val chosen = fresh ?: client.lastLocation.await()
-            chosen?.let { GeoPoint(it.latitude, it.longitude) }
+            chosen?.let {
+                GeoPoint(
+                    latitude = it.latitude,
+                    longitude = it.longitude,
+                    accuracyMeters = if (it.hasAccuracy()) it.accuracy else null
+                )
+            }
         } catch (_: SecurityException) {
             null
         } catch (_: Exception) {
             try {
-                client.lastLocation.await()?.let { GeoPoint(it.latitude, it.longitude) }
+                client.lastLocation.await()?.let {
+                    GeoPoint(
+                        latitude = it.latitude,
+                        longitude = it.longitude,
+                        accuracyMeters = if (it.hasAccuracy()) it.accuracy else null
+                    )
+                }
             } catch (_: Exception) {
                 null
             }

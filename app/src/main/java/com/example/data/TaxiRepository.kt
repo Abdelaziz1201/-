@@ -1089,6 +1089,78 @@ class TaxiRepository(
         }
     }
 
+    // ─── In-Ride Live Chat ──────────────────────────────────────────────────
+
+    fun observeRideMessages(
+        rideId: String,
+        currentUserId: String,
+        role: UserRole
+    ): Flow<List<ChatMessage>> {
+        val filterField = if (role == UserRole.DRIVER) "driverId" else "passengerId"
+        return db.collection("rideRequests")
+            .document(rideId)
+            .collection("messages")
+            .whereEqualTo(filterField, currentUserId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(
+                    currentUserId,
+                    error,
+                    OperationType.LIST,
+                    "rideRequests/$rideId/messages?$filterField=$currentUserId"
+                )
+                throw error
+            }
+    }
+
+    suspend fun sendRideMessage(
+        ride: RideRequest,
+        senderName: String,
+        senderRole: UserRole,
+        text: String
+    ): Result<Unit> {
+        var docPath = "rideRequests/${ride.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(500)
+            require(cleanText.isNotEmpty()) { "يرجى كتابة رسالة" }
+            require(ride.id.isNotBlank()) { "الرحلة غير صالحة" }
+            require(ride.passengerId.isNotBlank() && ride.assignedDriverId.isNotBlank()) {
+                "لا يمكن إرسال رسائل قبل قبول الرحلة"
+            }
+            val safeName = senderName.trim()
+                .ifBlank { if (senderRole == UserRole.DRIVER) "سائق طاكسي" else "راكب" }
+                .take(60)
+            val msgRef = db.collection("rideRequests")
+                .document(ride.id)
+                .collection("messages")
+                .document()
+            docPath = msgRef.path
+            msgRef.set(
+                mapOf(
+                    "rideId" to ride.id,
+                    "passengerId" to ride.passengerId,
+                    "driverId" to ride.assignedDriverId,
+                    "senderId" to uid,
+                    "senderName" to safeName,
+                    "senderRole" to senderRole.name,
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun logStreamErrorIfActive(
         expectedUid: String,
         error: Throwable,

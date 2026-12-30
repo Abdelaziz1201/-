@@ -242,3 +242,99 @@ test("Full ride request & bidding lifecycle", async () => {
     })
   );
 });
+
+test("Participant-only live chat messages during active rides", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_chat").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "سلمى",
+      pickupArea: "ساحة التحرير",
+      dropoffArea: "مرجان الناظور",
+      pickupKey: "CENTRE",
+      dropoffKey: "MARJANE",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 2.5,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Passenger accepts driver so chat opens
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_chat").update({
+      status: "ACCEPTED",
+      assignedDriverId: DRIVER_UID,
+      assignedDriverName: "محمد",
+      assignedTaxiNumber: "50",
+      agreedFareDh: 15,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  const msgRef = passengerDb.collection("rideRequests").doc("ride_chat").collection("messages").doc("msg_1");
+  await assertSucceeds(
+    msgRef.set({
+      rideId: "ride_chat",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      senderId: PASSENGER_UID,
+      senderName: "سلمى",
+      senderRole: "PASSENGER",
+      text: "أنا أمام الباب الرئيسي",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Assigned driver can reply and list with matching whereEqualTo
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_chat").collection("messages").doc("msg_2").set({
+      rideId: "ride_chat",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      senderId: DRIVER_UID,
+      senderName: "محمد",
+      senderRole: "DRIVER",
+      text: "أنا قريب، دقيقتان إن شاء الله",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_chat").collection("messages")
+      .where("driverId", "==", DRIVER_UID)
+      .get()
+  );
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_chat").collection("messages")
+      .where("passengerId", "==", PASSENGER_UID)
+      .get()
+  );
+
+  // Third party cannot read or send chat messages
+  await assertFails(
+    otherDb.collection("rideRequests").doc("ride_chat").collection("messages").doc("msg_1").get()
+  );
+  await assertFails(
+    otherDb.collection("rideRequests").doc("ride_chat").collection("messages").doc("msg_3").set({
+      rideId: "ride_chat",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      senderId: OTHER_UID,
+      senderName: "متطفل",
+      senderRole: "PASSENGER",
+      text: "رسالة غير مصرح بها",
+      createdAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Messages are immutable (cannot update or delete)
+  await assertFails(msgRef.update({ text: "معدل" }));
+  await assertFails(msgRef.delete());
+});

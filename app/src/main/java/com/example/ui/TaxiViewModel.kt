@@ -3,7 +3,9 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.RideSoundEvent
 import com.example.data.BidStatus
+import com.example.data.ChatMessage
 import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
@@ -75,8 +77,14 @@ class TaxiViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _isSendingMessage = MutableStateFlow(false)
+    val isSendingMessage: StateFlow<Boolean> = _isSendingMessage.asStateFlow()
+
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
+
+    private val _soundEvent = MutableSharedFlow<RideSoundEvent>(extraBufferCapacity = 6)
+    val soundEvent: SharedFlow<RideSoundEvent> = _soundEvent.asSharedFlow()
 
     private val _onboardingError = MutableStateFlow<String?>(null)
     val onboardingError: StateFlow<String?> = _onboardingError.asStateFlow()
@@ -92,6 +100,13 @@ class TaxiViewModel(
 
     private var presenceSyncedForKey: String? = null
     private var previousPassengerOpenRideId: String? = null
+    private var hasLoadedInitialPassengerRides = false
+    private val previousPassengerRideStatuses = mutableMapOf<String, RideStatus>()
+    private var hasLoadedInitialDriverRides = false
+    private val previousDriverRideStatuses = mutableMapOf<String, RideStatus>()
+    private val emittedSoundKeys = mutableSetOf<String>()
+    private var lastSyncedDriverLocation: GeoPoint? = null
+    private var lastSyncedDriverLocationMs: Long = 0L
 
     val userProfile: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
@@ -172,6 +187,9 @@ class TaxiViewModel(
             combine(userProfile, isDriverApproved) { pState, approved -> pState to approved }
                 .collect { (state, approved) ->
                     val profile = (state as? UiState.Success)?.data ?: return@collect
+                    if (UserRole.safeValueOf(profile.role) != UserRole.DRIVER && _selectedTab.value == TaxiTab.EARNINGS) {
+                        _selectedTab.value = TaxiTab.RADAR
+                    }
                     val syncKey = "${approved}_${profile.role}_${profile.online}_${profile.taxiType}_${profile.taxiNumber}_${profile.preferredZone}_${profile.displayName}"
                     if (syncKey != presenceSyncedForKey) {
                         presenceSyncedForKey = syncKey
@@ -179,19 +197,85 @@ class TaxiViewModel(
                     }
                 }
         }
-        // Automatically move passenger to Active Ride tab the moment a driver accepts their open ride
+        // Automatically move passenger to Active Ride tab & play custom ride sounds on status changes
         viewModelScope.launch {
             passengerRides.collect { state ->
                 val rides = (state as? UiState.Success)?.data ?: return@collect
+                if (!hasLoadedInitialPassengerRides) {
+                    hasLoadedInitialPassengerRides = true
+                    previousPassengerRideStatuses.clear()
+                    rides.forEach { ride ->
+                        previousPassengerRideStatuses[ride.id] = RideStatus.safeValueOf(ride.status)
+                    }
+                    previousPassengerOpenRideId = rides.firstOrNull {
+                        RideStatus.safeValueOf(it.status) == RideStatus.OPEN
+                    }?.id
+                    return@collect
+                }
+
                 val openRide = rides.firstOrNull { RideStatus.safeValueOf(it.status) == RideStatus.OPEN }
                 val acceptedNow = previousPassengerOpenRideId?.let { prevId ->
                     rides.firstOrNull { it.id == prevId && RideStatus.safeValueOf(it.status).isActive }
                 }
                 if (acceptedNow != null) {
+                    emitSoundOnce(acceptedNow.id, RideSoundEvent.ACCEPTED)
                     emitMessage("قبل السائق ${acceptedNow.assignedDriverName.ifBlank { "طاكسي" }} رحلتك!")
                     _selectedTab.value = TaxiTab.ACTIVE
                 }
+
+                rides.forEach { ride ->
+                    val currentStatus = RideStatus.safeValueOf(ride.status)
+                    val prevStatus = previousPassengerRideStatuses[ride.id]
+                    if (prevStatus != currentStatus) {
+                        when (currentStatus) {
+                            RideStatus.ACCEPTED, RideStatus.EN_ROUTE -> {
+                                if (prevStatus == RideStatus.OPEN || prevStatus == null) {
+                                    emitSoundOnce(ride.id, RideSoundEvent.ACCEPTED)
+                                }
+                            }
+                            RideStatus.ARRIVED -> {
+                                emitSoundOnce(ride.id, RideSoundEvent.ARRIVED)
+                                emitMessage("وصل السائق ${ride.assignedDriverName.ifBlank { "طاكسي" }} إلى نقطة الانطلاق!")
+                            }
+                            RideStatus.IN_PROGRESS -> {
+                                emitSoundOnce(ride.id, RideSoundEvent.DEPARTURE)
+                                emitMessage("انطلقت رحلتك — طريق السلامة!")
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
+                previousPassengerRideStatuses.clear()
+                rides.forEach { ride ->
+                    previousPassengerRideStatuses[ride.id] = RideStatus.safeValueOf(ride.status)
+                }
                 previousPassengerOpenRideId = openRide?.id
+            }
+        }
+        // Play accepted sound for drivers when a passenger accepts their bid
+        viewModelScope.launch {
+            driverRides.collect { state ->
+                val rides = (state as? UiState.Success)?.data ?: return@collect
+                if (!hasLoadedInitialDriverRides) {
+                    hasLoadedInitialDriverRides = true
+                    previousDriverRideStatuses.clear()
+                    rides.forEach { ride ->
+                        previousDriverRideStatuses[ride.id] = RideStatus.safeValueOf(ride.status)
+                    }
+                    return@collect
+                }
+                rides.forEach { ride ->
+                    val currentStatus = RideStatus.safeValueOf(ride.status)
+                    val prevStatus = previousDriverRideStatuses[ride.id]
+                    if (prevStatus == null && (currentStatus == RideStatus.ACCEPTED || currentStatus == RideStatus.EN_ROUTE)) {
+                        emitSoundOnce(ride.id, RideSoundEvent.ACCEPTED)
+                    }
+                }
+                previousDriverRideStatuses.clear()
+                rides.forEach { ride ->
+                    previousDriverRideStatuses[ride.id] = RideStatus.safeValueOf(ride.status)
+                }
             }
         }
     }
@@ -212,6 +296,35 @@ class TaxiViewModel(
                                 .firstOrNull()
                             if (fs == null && error is CancellationException) throw error
                             Log.w(TAG, "Error observing passenger bids", fs ?: error)
+                            emit(emptyList())
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    // Real-time chat messages for the currently active ride (passenger <-> assigned driver)
+    val activeRideMessages: StateFlow<List<ChatMessage>> =
+        combine(userProfile, driverRides, passengerRides) { pState, dState, paState ->
+            val role = UserRole.safeValueOf((pState as? UiState.Success)?.data?.role)
+            val rides = if (role == UserRole.DRIVER) {
+                (dState as? UiState.Success)?.data.orEmpty()
+            } else {
+                (paState as? UiState.Success)?.data.orEmpty()
+            }
+            val active = rides.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
+            active?.let { it.id to role }
+        }
+            .flatMapLatest { pair ->
+                if (pair == null || pair.first.isBlank()) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeRideMessages(pair.first, currentUserId, pair.second)
+                        .catch { error ->
+                            val fs = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fs == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing active ride messages", fs ?: error)
                             emit(emptyList())
                         }
                 }
@@ -252,6 +365,13 @@ class TaxiViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     fun selectTab(tab: TaxiTab) {
+        val currentRole = (userProfile.value as? UiState.Success)?.data?.let {
+            UserRole.safeValueOf(it.role)
+        }
+        if (tab == TaxiTab.EARNINGS && currentRole != UserRole.DRIVER) {
+            _selectedTab.value = TaxiTab.RADAR
+            return
+        }
         _selectedTab.value = tab
     }
 
@@ -434,6 +554,7 @@ class TaxiViewModel(
             _isBusy.value = true
             repository.acceptRideAtOfferedFare(ride, currentProfileOrDefault())
                 .onSuccess {
+                    emitSoundOnce(ride.id, RideSoundEvent.ACCEPTED)
                     emitMessage("تم قبول الرحلة بسعر ${ride.offeredFareDh} د.م.!")
                     _selectedTab.value = TaxiTab.ACTIVE
                 }
@@ -478,7 +599,12 @@ class TaxiViewModel(
                         else -> "تم تحديث حالة الرحلة"
                     }
                     emitMessage(msg)
-                    if (nextStatus == RideStatus.COMPLETED) {
+                    when (nextStatus) {
+                        RideStatus.ARRIVED -> emitSoundOnce(rideId, RideSoundEvent.ARRIVED)
+                        RideStatus.IN_PROGRESS -> emitSoundOnce(rideId, RideSoundEvent.DEPARTURE)
+                        else -> Unit
+                    }
+                    if (nextStatus == RideStatus.COMPLETED && UserRole.safeValueOf(currentProfileOrDefault().role) == UserRole.DRIVER) {
                         _selectedTab.value = TaxiTab.EARNINGS
                     }
                 }
@@ -491,8 +617,20 @@ class TaxiViewModel(
         _userLocation.value = point
         val profile = (userProfile.value as? UiState.Success)?.data ?: return
         if (isDriverApproved.value && UserRole.safeValueOf(profile.role) == UserRole.DRIVER && profile.online) {
-            viewModelScope.launch {
-                repository.updateOnlineDriverLocation(point.latitude, point.longitude)
+            val now = System.currentTimeMillis()
+            val prev = lastSyncedDriverLocation
+            val movedEnough = prev == null || com.example.location.LocationHelper.distanceKm(
+                prev.latitude,
+                prev.longitude,
+                point.latitude,
+                point.longitude
+            ) >= 0.02
+            if (prev == null || (now - lastSyncedDriverLocationMs >= 5000L && movedEnough) || now - lastSyncedDriverLocationMs >= 20000L) {
+                lastSyncedDriverLocation = point
+                lastSyncedDriverLocationMs = now
+                viewModelScope.launch {
+                    repository.updateOnlineDriverLocation(point.latitude, point.longitude)
+                }
             }
         }
     }
@@ -568,6 +706,7 @@ class TaxiViewModel(
             _isBusy.value = true
             repository.passengerAcceptBid(ride, bid)
                 .onSuccess {
+                    emitSoundOnce(ride.id, RideSoundEvent.ACCEPTED)
                     emitMessage("تم قبول عرض السائق ${bid.driverName} بـ ${bid.bidFareDh} د.م.")
                     _selectedTab.value = TaxiTab.ACTIVE
                 }
@@ -581,6 +720,25 @@ class TaxiViewModel(
             repository.passengerRejectBid(bid.id)
                 .onSuccess { emitMessage("تم رفض العرض") }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+        }
+    }
+
+    fun sendChatMessage(ride: RideRequest, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val profile = currentProfileOrDefault()
+        val role = UserRole.safeValueOf(profile.role)
+        viewModelScope.launch {
+            _isSendingMessage.value = true
+            repository.sendRideMessage(
+                ride = ride,
+                senderName = profile.displayName,
+                senderRole = role,
+                text = clean
+            ).onFailure {
+                emitMessage(friendlyFirestoreErrorMessage(it))
+            }
+            _isSendingMessage.value = false
         }
     }
 
@@ -646,6 +804,17 @@ class TaxiViewModel(
 
     private fun emitMessage(message: String) {
         _snackbarMessage.tryEmit(message)
+    }
+
+    private fun emitSoundOnce(rideId: String, event: RideSoundEvent) {
+        val key = "${rideId}_${event.key}"
+        if (emittedSoundKeys.add(key)) {
+            if (emittedSoundKeys.size > 100) {
+                emittedSoundKeys.clear()
+                emittedSoundKeys.add(key)
+            }
+            _soundEvent.tryEmit(event)
+        }
     }
 
     private fun <T> kotlinx.coroutines.flow.Flow<UiState<T>>.catchFirestore(

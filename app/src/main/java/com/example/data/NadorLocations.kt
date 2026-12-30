@@ -55,6 +55,37 @@ object NadorLocations {
         } ?: all.first()
     }
 
+    /**
+     * Projects real GPS coordinates (lat, lng) onto the normalized [0..1] Nador canvas
+     * using inverse-distance weighting from the 4 nearest Nador landmarks.
+     */
+    fun projectToMap(lat: Double, lng: Double): Pair<Float, Float> {
+        val nearest = all
+            .map { lm ->
+                val dLat = lm.lat - lat
+                val dLng = lm.lng - lng
+                lm to (dLat * dLat + dLng * dLng)
+            }
+            .sortedBy { it.second }
+            .take(4)
+
+        val exact = nearest.firstOrNull { it.second < 1e-9 }?.first
+        if (exact != null) return exact.mapX to exact.mapY
+
+        var weightSum = 0.0
+        var sumX = 0.0
+        var sumY = 0.0
+        for ((lm, distSq) in nearest) {
+            val w = 1.0 / (distSq + 1e-6)
+            weightSum += w
+            sumX += lm.mapX * w
+            sumY += lm.mapY * w
+        }
+        val x = if (weightSum > 0.0) (sumX / weightSum).toFloat() else 0.44f
+        val y = if (weightSum > 0.0) (sumY / weightSum).toFloat() else 0.46f
+        return x.coerceIn(0.08f, 0.92f) to y.coerceIn(0.10f, 0.90f)
+    }
+
     fun estimateDistanceKm(fromKey: String, toKey: String): Double {
         if (fromKey == toKey) return 0.5
         val a = byKey[fromKey] ?: return 3.0

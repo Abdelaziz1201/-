@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -35,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +49,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BidStatus
+import com.example.data.ChatMessage
+import com.example.data.OnlineDriver
 import com.example.data.RideBid
 import com.example.data.RideRequest
 import com.example.data.RideStatus
@@ -53,6 +61,7 @@ import com.example.data.UserRole
 import com.example.location.GeoPoint
 import com.example.ui.components.FocusedRoutePoints
 import com.example.ui.components.NadorGoogleMap
+import com.example.ui.components.RideChatBottomSheet
 import com.example.ui.components.RouteTimeline
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
@@ -64,6 +73,11 @@ fun ActiveRideScreen(
     passengerRidesState: UiState<List<RideRequest>>,
     driverBidsState: UiState<List<RideBid>>,
     isBusy: Boolean,
+    onlineDriversState: UiState<List<OnlineDriver>> = UiState.Success(emptyList()),
+    currentUserId: String = "",
+    chatMessages: List<ChatMessage> = emptyList(),
+    isSendingMessage: Boolean = false,
+    onSendChatMessage: (RideRequest, String) -> Unit = { _, _ -> },
     userLocation: GeoPoint? = null,
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationMessage: (String) -> Unit = {},
@@ -73,6 +87,7 @@ fun ActiveRideScreen(
 ) {
     val role = UserRole.safeValueOf(profile?.role)
     val brand = TaxiNadorThemeExtras.brandColors
+    var showChatSheet by remember { mutableStateOf(false) }
 
     val activeRide = if (role == UserRole.DRIVER) {
         (driverRidesState as? UiState.Success)?.data
@@ -125,6 +140,17 @@ fun ActiveRideScreen(
             val agreedFare = if (activeRide.agreedFareDh > 0L) activeRide.agreedFareDh else activeRide.offeredFareDh
 
             item {
+                val trackedDriver = if (role == UserRole.PASSENGER && activeRide.assignedDriverId.isNotBlank()) {
+                    (onlineDriversState as? UiState.Success)?.data
+                        ?.firstOrNull { it.driverId == activeRide.assignedDriverId }
+                } else null
+                val trackedDriverPoint = trackedDriver?.let { d ->
+                    if (d.lat != null && d.lng != null) GeoPoint(d.lat, d.lng) else null
+                }
+                val trackedDriverLabel = trackedDriver?.let { d ->
+                    "السائق ${d.displayName.ifBlank { activeRide.assignedDriverName.ifBlank { "طاكسي" } }}"
+                }
+
                 NadorGoogleMap(
                     rides = emptyList(),
                     selectedRideId = null,
@@ -140,6 +166,8 @@ fun ActiveRideScreen(
                         dropoffLng = activeRide.dropoffLng
                     ),
                     userLocation = userLocation,
+                    trackedDriverLocation = trackedDriverPoint,
+                    trackedDriverLabel = trackedDriverLabel,
                     onLocationDetected = onLocationDetected,
                     onLocationError = onLocationMessage,
                     modifier = Modifier
@@ -245,6 +273,40 @@ fun ActiveRideScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(10.dp)
                                 )
+                            }
+                        }
+
+                        // Live In-Ride Chat Button (Passenger <-> Driver)
+                        Button(
+                            onClick = { showChatSheet = true },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("open_live_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Chat,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (role == UserRole.DRIVER) "محادثة مباشرة مع الراكب" else "محادثة مباشرة مع السائق",
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (chatMessages.isNotEmpty()) {
+                                Spacer(Modifier.width(8.dp))
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = Color.White
+                                ) {
+                                    Text("${chatMessages.size}")
+                                }
                             }
                         }
 
@@ -359,6 +421,24 @@ fun ActiveRideScreen(
                 }
             }
         }
+    }
+
+    if (showChatSheet && activeRide != null) {
+        RideChatBottomSheet(
+            peerName = if (role == UserRole.DRIVER) activeRide.passengerName
+            else activeRide.assignedDriverName.ifBlank { "سائق طاكسي" },
+            peerSubtitle = if (role == UserRole.DRIVER) {
+                "الراكب • ${activeRide.pickupArea}"
+            } else {
+                "طاكسي رقم ${activeRide.assignedTaxiNumber.ifBlank { "—" }} • محادثة فورية"
+            },
+            currentUserId = currentUserId,
+            currentRole = role,
+            messages = chatMessages,
+            isSending = isSendingMessage,
+            onSendMessage = { text -> onSendChatMessage(activeRide, text) },
+            onDismiss = { showChatSheet = false }
+        )
     }
 }
 

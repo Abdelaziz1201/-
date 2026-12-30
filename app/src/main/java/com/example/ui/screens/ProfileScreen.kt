@@ -59,6 +59,7 @@ import com.example.data.PrivateUserInfo
 import com.example.data.TaxiType
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.ui.components.SoundSettingsCard
 import com.example.ui.theme.TaxiNadorThemeExtras
 
 @Composable
@@ -234,6 +235,11 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+
+        // Sound Alerts & Customization (Available for both Drivers & Passengers)
+        item {
+            SoundSettingsCard()
         }
 
         // Driver & Vehicle Info Form
