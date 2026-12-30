@@ -24,9 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,14 +58,24 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AdminBroadcast
+import com.example.data.AppReleaseConfig
+import com.example.data.BroadcastAudience
+import com.example.data.BroadcastType
 import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.media.DriverDocImageHelper
+import com.example.ui.components.AdminUpdateCenter
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
+
+private enum class AdminSection(val labelAr: String) {
+    DRIVERS("اعتماد السائقين"),
+    UPDATES("إرسال التحديثات")
+}
 
 private enum class AdminFilter(val labelAr: String) {
     PENDING("بانتظار الموافقة"),
@@ -75,14 +87,35 @@ private enum class AdminFilter(val labelAr: String) {
 @Composable
 fun AdminApprovalScreen(
     applicationsState: UiState<List<DriverApplication>>,
+    appRelease: AppReleaseConfig?,
+    adminBroadcast: AdminBroadcast?,
     isBusy: Boolean,
     selectedDocs: Map<DriverDocType, String>?,
     isLoadingDocs: Boolean,
     onLoadDriverDocs: (String) -> Unit,
     onClearDriverDocs: () -> Unit,
-    onReviewDriver: (driverId: String, decision: DriverApprovalStatus, note: String) -> Unit
+    onReviewDriver: (driverId: String, decision: DriverApprovalStatus, note: String) -> Unit,
+    onPublishBroadcast: (
+        title: String,
+        message: String,
+        audience: BroadcastAudience,
+        type: BroadcastType,
+        actionUrl: String,
+        actionLabel: String
+    ) -> Unit,
+    onClearBroadcast: () -> Unit,
+    onPublishRelease: (
+        latestVersionCode: Long,
+        latestVersionName: String,
+        title: String,
+        releaseNotes: String,
+        updateUrl: String,
+        forceUpdate: Boolean
+    ) -> Unit,
+    onClearRelease: () -> Unit
 ) {
     val brand = TaxiNadorThemeExtras.brandColors
+    var section by remember { mutableStateOf(AdminSection.DRIVERS) }
     var filter by remember { mutableStateOf(AdminFilter.PENDING) }
     var reviewingApp by remember { mutableStateOf<DriverApplication?>(null) }
 
@@ -126,12 +159,12 @@ fun AdminApprovalScreen(
                     )
                     Column {
                         Text(
-                            text = "لوحة الإدارة — اعتماد السائقين",
+                            text = "لوحة الإدارة — طاكسي الناظور",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "طلبات بانتظار المراجعة: $pendingCount • لن يظهر أي سائق للركاب قبل موافقتك.",
+                            text = "اعتماد السائقين ($pendingCount بالانتظار) • إرسال التحديثات والإشعارات الفورية",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -140,81 +173,139 @@ fun AdminApprovalScreen(
             }
         }
 
+        // Section switcher: Drivers vs App Updates & Broadcasts
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AdminFilter.entries.forEach { option ->
-                    FilterChip(
-                        selected = filter == option,
-                        onClick = { filter = option },
-                        label = {
-                            val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
-                                "${option.labelAr} ($pendingCount)"
-                            } else option.labelAr
-                            Text(text, style = MaterialTheme.typography.labelSmall)
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    )
+                AdminSection.entries.forEach { option ->
+                    val selected = section == option
+                    Surface(
+                        onClick = { section = option },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag(
+                                if (option == AdminSection.DRIVERS) "admin_tab_drivers" else "admin_tab_updates"
+                            )
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (option == AdminSection.DRIVERS) Icons.Rounded.People else Icons.Rounded.Campaign,
+                                contentDescription = null,
+                                tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = option.labelAr,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        when (applicationsState) {
-            is UiState.Loading -> item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
+        if (section == AdminSection.UPDATES) {
+            item {
+                AdminUpdateCenter(
+                    currentRelease = appRelease,
+                    currentBroadcast = adminBroadcast,
+                    isBusy = isBusy,
+                    onPublishBroadcast = onPublishBroadcast,
+                    onClearBroadcast = onClearBroadcast,
+                    onPublishRelease = onPublishRelease,
+                    onClearRelease = onClearRelease
+                )
+            }
+        } else {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CircularProgressIndicator()
+                    AdminFilter.entries.forEach { option ->
+                        FilterChip(
+                            selected = filter == option,
+                            onClick = { filter = option },
+                            label = {
+                                val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
+                                    "${option.labelAr} ($pendingCount)"
+                                } else option.labelAr
+                                Text(text, style = MaterialTheme.typography.labelSmall)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
                 }
             }
 
-            is UiState.Error -> item {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = applicationsState.message,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(16.dp)
-                    )
+            when (applicationsState) {
+                is UiState.Loading -> item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
                 }
-            }
 
-            is UiState.Success -> {
-                if (filteredApps.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "لا توجد طلبات سائقين في هذا التصنيف حالياً.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(20.dp)
+                is UiState.Error -> item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = applicationsState.message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+
+                is UiState.Success -> {
+                    if (filteredApps.isEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "لا توجد طلبات سائقين في هذا التصنيف حالياً.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredApps, key = { it.id.ifBlank { it.driverId } }) { app ->
+                            AdminApplicationCard(
+                                app = app,
+                                onInspect = {
+                                    reviewingApp = app
+                                    onLoadDriverDocs(app.driverId)
+                                }
                             )
                         }
-                    }
-                } else {
-                    items(filteredApps, key = { it.id.ifBlank { it.driverId } }) { app ->
-                        AdminApplicationCard(
-                            app = app,
-                            onInspect = {
-                                reviewingApp = app
-                                onLoadDriverDocs(app.driverId)
-                            }
-                        )
                     }
                 }
             }

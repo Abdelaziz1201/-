@@ -4,7 +4,11 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.RideSoundEvent
+import com.example.data.AdminBroadcast
+import com.example.data.AppReleaseConfig
 import com.example.data.BidStatus
+import com.example.data.BroadcastAudience
+import com.example.data.BroadcastType
 import com.example.data.ChatMessage
 import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
@@ -105,14 +109,43 @@ class TaxiViewModel(
     private var hasLoadedInitialDriverRides = false
     private val previousDriverRideStatuses = mutableMapOf<String, RideStatus>()
     private val emittedSoundKeys = mutableSetOf<String>()
+    private var trackedChatRideId: String? = null
+    private val seenChatMessageIds = mutableSetOf<String>()
     private var lastSyncedDriverLocation: GeoPoint? = null
     private var lastSyncedDriverLocationMs: Long = 0L
+    private var lastSyncedRideLocation: GeoPoint? = null
+    private var lastSyncedRideLocationMs: Long = 0L
+    private var lastSyncedRideId: String? = null
 
     val userProfile: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
             .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
             .catchFirestore("observeUserProfile")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val appRelease: StateFlow<AppReleaseConfig?> =
+        repository.observeAppRelease(currentUserId)
+            .catch { error ->
+                val fs = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fs == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing appRelease", fs ?: error)
+                emit(null)
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    val adminBroadcast: StateFlow<AdminBroadcast?> =
+        repository.observeAdminBroadcast(currentUserId)
+            .catch { error ->
+                val fs = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fs == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing adminBroadcast", fs ?: error)
+                emit(null)
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val myDriverApplication: StateFlow<UiState<DriverApplication?>> =
         repository.observeMyDriverApplication(currentUserId)
@@ -330,6 +363,44 @@ class TaxiViewModel(
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    init {
+        // Play customizable alert sound on newly arrived chat messages from the other party
+        viewModelScope.launch {
+            activeRideMessages.collect { messages ->
+                if (messages.isEmpty()) {
+                    trackedChatRideId = null
+                    seenChatMessageIds.clear()
+                    return@collect
+                }
+                val rideId = messages.first().rideId
+                if (rideId != trackedChatRideId) {
+                    val wasEmpty = trackedChatRideId == null
+                    trackedChatRideId = rideId
+                    seenChatMessageIds.clear()
+                    messages.forEach { if (it.id.isNotBlank()) seenChatMessageIds.add(it.id) }
+                    val first = messages.singleOrNull()
+                    val isFreshIncoming = wasEmpty && first != null &&
+                        first.senderId != currentUserId &&
+                        first.createdAt?.toDate()?.time?.let {
+                            (System.currentTimeMillis() - it) in 0L..15_000L
+                        } == true
+                    if (isFreshIncoming) {
+                        _soundEvent.tryEmit(RideSoundEvent.NEW_MESSAGE)
+                    }
+                    return@collect
+                }
+                val hasNewIncoming = messages.any { msg ->
+                    msg.id.isNotBlank() &&
+                        seenChatMessageIds.add(msg.id) &&
+                        msg.senderId != currentUserId
+                }
+                if (hasNewIncoming) {
+                    _soundEvent.tryEmit(RideSoundEvent.NEW_MESSAGE)
+                }
+            }
+        }
+    }
 
     // Combined driver earnings ledger (completed app rides + manual street-hail trips)
     val earningsEntries: StateFlow<List<EarningsEntry>> =
@@ -555,6 +626,14 @@ class TaxiViewModel(
             repository.acceptRideAtOfferedFare(ride, currentProfileOrDefault())
                 .onSuccess {
                     emitSoundOnce(ride.id, RideSoundEvent.ACCEPTED)
+                    _userLocation.value?.let { pt ->
+                        lastSyncedRideId = ride.id
+                        lastSyncedRideLocation = pt
+                        lastSyncedRideLocationMs = System.currentTimeMillis()
+                        viewModelScope.launch {
+                            repository.updateActiveRideDriverLocation(ride.id, pt.latitude, pt.longitude)
+                        }
+                    }
                     emitMessage("تم قبول الرحلة بسعر ${ride.offeredFareDh} د.م.!")
                     _selectedTab.value = TaxiTab.ACTIVE
                 }
@@ -616,8 +695,34 @@ class TaxiViewModel(
     fun updateUserLocation(point: GeoPoint) {
         _userLocation.value = point
         val profile = (userProfile.value as? UiState.Success)?.data ?: return
-        if (isDriverApproved.value && UserRole.safeValueOf(profile.role) == UserRole.DRIVER && profile.online) {
-            val now = System.currentTimeMillis()
+        if (UserRole.safeValueOf(profile.role) != UserRole.DRIVER) return
+
+        val now = System.currentTimeMillis()
+
+        // 1) Always push live GPS directly to active ride so the passenger tracks smoothly in real time
+        val activeRide = (driverRides.value as? UiState.Success)?.data
+            ?.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
+        if (activeRide != null && activeRide.assignedDriverId == currentUserId) {
+            val rideChanged = lastSyncedRideId != activeRide.id
+            val prevRidePt = if (rideChanged) null else lastSyncedRideLocation
+            val movedForRide = prevRidePt == null || com.example.location.LocationHelper.distanceKm(
+                prevRidePt.latitude,
+                prevRidePt.longitude,
+                point.latitude,
+                point.longitude
+            ) >= 0.008
+            if (prevRidePt == null || (now - lastSyncedRideLocationMs >= 3000L && movedForRide) || now - lastSyncedRideLocationMs >= 12000L) {
+                lastSyncedRideId = activeRide.id
+                lastSyncedRideLocation = point
+                lastSyncedRideLocationMs = now
+                viewModelScope.launch {
+                    repository.updateActiveRideDriverLocation(activeRide.id, point.latitude, point.longitude)
+                }
+            }
+        }
+
+        // 2) Keep public onlineDrivers presence updated when online & approved
+        if (isDriverApproved.value && profile.online) {
             val prev = lastSyncedDriverLocation
             val movedEnough = prev == null || com.example.location.LocationHelper.distanceKm(
                 prev.latitude,
@@ -798,6 +903,90 @@ class TaxiViewModel(
                 val err = profileRes.exceptionOrNull() ?: phoneRes.exceptionOrNull()
                 if (err != null) emitMessage(friendlyFirestoreErrorMessage(err))
             }
+            _isBusy.value = false
+        }
+    }
+
+    fun publishAppRelease(
+        latestVersionCode: Long,
+        latestVersionName: String,
+        title: String,
+        releaseNotes: String,
+        updateUrl: String,
+        forceUpdate: Boolean
+    ) {
+        if (!isAdmin) {
+            emitMessage("هذه العملية متاحة لأدمن البرنامج فقط")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.publishAppRelease(
+                latestVersionCode = latestVersionCode,
+                latestVersionName = latestVersionName,
+                title = title,
+                releaseNotes = releaseNotes,
+                updateUrl = updateUrl,
+                forceUpdate = forceUpdate
+            )
+            result.onSuccess {
+                emitMessage("تم نشر التحديث الجديد لجميع المستخدمين فوراً!")
+            }.onFailure { err ->
+                emitMessage(err.message ?: friendlyFirestoreErrorMessage(err))
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun clearAppRelease() {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.clearAppRelease()
+                .onSuccess { emitMessage("تم إيقاف إشعار الإصدار الجديد") }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun publishAdminBroadcast(
+        title: String,
+        message: String,
+        audience: BroadcastAudience,
+        type: BroadcastType,
+        actionUrl: String,
+        actionLabel: String
+    ) {
+        if (!isAdmin) {
+            emitMessage("هذه العملية متاحة لأدمن البرنامج فقط")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.publishAdminBroadcast(
+                title = title,
+                message = message,
+                audience = audience,
+                type = type,
+                actionUrl = actionUrl,
+                actionLabel = actionLabel
+            )
+            result.onSuccess {
+                emitMessage("تم إرسال الإشعار المباشر للمستخدمين فوراً!")
+            }.onFailure { err ->
+                emitMessage(err.message ?: friendlyFirestoreErrorMessage(err))
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deactivateAdminBroadcast() {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deactivateAdminBroadcast()
+                .onSuccess { emitMessage("تم إيقاف الإشعار النشط") }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
             _isBusy.value = false
         }
     }

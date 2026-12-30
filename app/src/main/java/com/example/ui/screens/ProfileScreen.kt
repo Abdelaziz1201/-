@@ -54,11 +54,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AppReleaseConfig
 import com.example.data.NadorLocations
 import com.example.data.PrivateUserInfo
 import com.example.data.TaxiType
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.ui.components.AppUpdateStatusCard
 import com.example.ui.components.SoundSettingsCard
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -69,6 +71,10 @@ fun ProfileScreen(
     emailFallback: String,
     isEmailVerified: Boolean = false,
     driverApprovalStatus: com.example.data.DriverApprovalStatus? = null,
+    appRelease: AppReleaseConfig? = null,
+    hasActiveBroadcast: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
+    onOpenBroadcast: () -> Unit = {},
     isBusy: Boolean,
     onSaveProfile: (
         displayName: String,
@@ -240,6 +246,16 @@ fun ProfileScreen(
         // Sound Alerts & Customization (Available for both Drivers & Passengers)
         item {
             SoundSettingsCard()
+        }
+
+        // App Version & Live Updates Status
+        item {
+            AppUpdateStatusCard(
+                appRelease = appRelease,
+                hasActiveBroadcast = hasActiveBroadcast,
+                onCheckUpdate = onCheckUpdate,
+                onOpenBroadcast = onOpenBroadcast
+            )
         }
 
         // Driver & Vehicle Info Form

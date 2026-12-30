@@ -53,6 +53,14 @@ service cloud.firestore {
       return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isOptionalHttpsUrl(data, field, maxLen) {
+      return !(field in data) || (
+        data[field] is string &&
+        data[field].size() <= maxLen &&
+        (data[field].size() == 0 || data[field].matches('^https://[A-Za-z0-9._~:/?#\\[\\]@!$&\'()*+,;=%-]+$'))
+      );
+    }
+
     function isValidMinFare(taxiType, fare) {
       return fare is int && fare <= 2000 && (
         (taxiType == 'PETIT' && fare >= 9) ||
@@ -116,6 +124,8 @@ service cloud.firestore {
              isOptionalCoord(data, 'pickupLng', -180, 180) &&
              isOptionalCoord(data, 'dropoffLat', -90, 90) &&
              isOptionalCoord(data, 'dropoffLng', -180, 180) &&
+             isOptionalCoord(data, 'driverLat', -90, 90) &&
+             isOptionalCoord(data, 'driverLng', -180, 180) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -194,6 +204,30 @@ service cloud.firestore {
              data.senderRole in ['DRIVER', 'PASSENGER'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAppRelease(data) {
+      return data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 99999 &&
+             data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 24 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.releaseNotes is string && data.releaseNotes.size() >= 1 && data.releaseNotes.size() <= 600 &&
+             isOptionalHttpsUrl(data, 'updateUrl', 300) &&
+             data.forceUpdate is bool &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminBroadcast(data) {
+      return isValidId(data.broadcastId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+             data.targetAudience in ['ALL', 'DRIVERS', 'PASSENGERS'] &&
+             data.broadcastType in ['UPDATE', 'INFO', 'URGENT'] &&
+             isOptionalHttpsUrl(data, 'actionUrl', 300) &&
+             isOptionalString(data, 'actionLabel', 40) &&
+             data.active is bool &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid &&
+             isValidTimestamp(data.updatedAt);
     }
 
     // ─── /users/{userId} ─────────────────────────────────────────────────────
@@ -344,7 +378,13 @@ service cloud.firestore {
                           existing().assignedDriverId == request.auth.uid &&
                           incoming().assignedDriverId == existing().assignedDriverId &&
                           isValidDriverStatusTransition(existing().status, incoming().status) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Action 6: Assigned driver streams live GPS coordinates during active ride
+                         ('assignedDriverId' in existing() &&
+                          existing().assignedDriverId == request.auth.uid &&
+                          existing().status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['driverLat', 'driverLng', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() &&
@@ -548,6 +588,27 @@ service cloud.firestore {
 
         allow delete: if (isOwner(driverId) || isAdmin()) && isValidId(driverId);
       }
+    }
+
+    // ─── /appConfig/{docId} ──────────────────────────────────────────────────
+    // Direct admin-to-users remote app updates and live announcements.
+    // Readable by all signed-in users; writable strictly by the verified admin.
+    match /appConfig/{docId} {
+      allow get: if isSignedIn() && docId in ['appRelease', 'broadcast'];
+      allow list: if isSignedIn();
+
+      allow create, update: if isAdmin() && (
+        (docId == 'appRelease' &&
+         incoming().keys().hasAll(['latestVersionCode', 'latestVersionName', 'title', 'releaseNotes', 'forceUpdate', 'updatedBy', 'updatedAt']) &&
+         incoming().keys().hasOnly(['latestVersionCode', 'latestVersionName', 'title', 'releaseNotes', 'updateUrl', 'forceUpdate', 'updatedBy', 'updatedAt']) &&
+         isValidAppRelease(incoming())) ||
+        (docId == 'broadcast' &&
+         incoming().keys().hasAll(['broadcastId', 'title', 'message', 'targetAudience', 'broadcastType', 'active', 'updatedBy', 'updatedAt']) &&
+         incoming().keys().hasOnly(['broadcastId', 'title', 'message', 'targetAudience', 'broadcastType', 'actionUrl', 'actionLabel', 'active', 'updatedBy', 'updatedAt']) &&
+         isValidAdminBroadcast(incoming()))
+      );
+
+      allow delete: if isAdmin() && docId in ['appRelease', 'broadcast'];
     }
   }
 }

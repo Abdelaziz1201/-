@@ -160,6 +160,8 @@ data class RideRequest(
     val pickupLng: Double? = null,
     val dropoffLat: Double? = null,
     val dropoffLng: Double? = null,
+    val driverLat: Double? = null,
+    val driverLng: Double? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -254,4 +256,56 @@ data class ChatMessage(
     val senderRole: String = UserRole.PASSENGER.name,
     val text: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+enum class BroadcastAudience(val labelAr: String) {
+    ALL("الجميع"),
+    DRIVERS("السائقون فقط"),
+    PASSENGERS("الركاب فقط");
+
+    companion object {
+        fun safeValueOf(raw: String?): BroadcastAudience =
+            entries.firstOrNull { it.name == raw } ?: ALL
+    }
+}
+
+enum class BroadcastType(val labelAr: String) {
+    UPDATE("تحديث جديد"),
+    INFO("إعلان / معلومة"),
+    URGENT("تنبيه عاجل");
+
+    companion object {
+        fun safeValueOf(raw: String?): BroadcastType =
+            entries.firstOrNull { it.name == raw } ?: INFO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AppReleaseConfig(
+    @DocumentId val id: String = "",
+    val latestVersionCode: Long = 1L,
+    val latestVersionName: String = "",
+    val title: String = "",
+    val releaseNotes: String = "",
+    val updateUrl: String = "",
+    val forceUpdate: Boolean = false,
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdminBroadcast(
+    @DocumentId val id: String = "",
+    val broadcastId: String = "",
+    val title: String = "",
+    val message: String = "",
+    val targetAudience: String = BroadcastAudience.ALL.name,
+    val broadcastType: String = BroadcastType.UPDATE.name,
+    val actionUrl: String = "",
+    val actionLabel: String = "",
+    val active: Boolean = false,
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )

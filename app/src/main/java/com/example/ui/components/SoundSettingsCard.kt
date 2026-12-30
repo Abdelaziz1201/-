@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Flag
@@ -155,7 +156,7 @@ fun SoundSettingsCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "تخصيص أصوات القبول والوصول والإنطلاق",
+                        text = "تخصيص أصوات القبول والوصول والإنطلاق والرسائل",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -184,6 +185,7 @@ fun SoundSettingsCard(
                             RideSoundEvent.ACCEPTED -> brand.emeraldOnline
                             RideSoundEvent.ARRIVED -> brand.amberWarm
                             RideSoundEvent.DEPARTURE -> MaterialTheme.colorScheme.primary
+                            RideSoundEvent.NEW_MESSAGE -> MaterialTheme.colorScheme.tertiary
                         },
                         onPreview = { RideSoundManager.preview(context, event) },
                         onChangeClick = { editingEvent = event }
@@ -241,6 +243,7 @@ fun SoundSettingsCard(
                             border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("sound_preset_${preset.id}")
                                 .clickable {
                                     RideSoundManager.setPreset(context, activeEvent, preset)
                                     RideSoundManager.previewPreset(context, preset, fallback = activeEvent.defaultPreset)
@@ -249,7 +252,7 @@ fun SoundSettingsCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -259,12 +262,37 @@ fun SoundSettingsCard(
                                     tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
                                 )
-                                Text(
-                                    text = preset.labelAr,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = preset.labelAr,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                        )
+                                        if (preset.isNew) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = "جديد",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = preset.descriptionAr,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 if (preset != SoundPreset.MUTE) {
                                     IconButton(
                                         onClick = {
@@ -461,6 +489,7 @@ private fun eventIcon(event: RideSoundEvent): ImageVector = when (event) {
     RideSoundEvent.ACCEPTED -> Icons.Rounded.CheckCircle
     RideSoundEvent.ARRIVED -> Icons.Rounded.DirectionsCar
     RideSoundEvent.DEPARTURE -> Icons.Rounded.Flag
+    RideSoundEvent.NEW_MESSAGE -> Icons.Rounded.ChatBubble
 }
 
 private fun resolveAudioDisplayName(context: Context, uri: Uri): String = try {

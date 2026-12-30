@@ -51,13 +51,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.audio.RideSoundEvent
 import com.example.audio.RideSoundManager
 import com.example.auth.signOut
+import com.example.location.LocationHelper
 import com.example.data.AdminConfig
 import com.example.data.DriverApprovalStatus
 import com.example.data.TaxiRepository
@@ -65,6 +70,12 @@ import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.ui.TaxiTab
 import com.example.ui.TaxiViewModel
+import com.example.ui.components.AdminBroadcastDialog
+import com.example.ui.components.AppReleaseUpdateDialog
+import com.example.ui.components.AppUpdatePrefs
+import com.example.ui.components.appliesToRole
+import com.example.ui.components.isNewerReleaseAvailable
+import com.example.ui.components.openSafeHttpsUrl
 import com.example.ui.screens.ActiveRideScreen
 import com.example.ui.screens.AdminApprovalScreen
 import com.example.ui.screens.AuthScreen
@@ -177,6 +188,18 @@ private fun AuthenticatedTaxiApp(
     val activeRideMessages by viewModel.activeRideMessages.collectAsStateWithLifecycle()
     val isSendingMessage by viewModel.isSendingMessage.collectAsStateWithLifecycle()
     val earningsEntries by viewModel.earningsEntries.collectAsStateWithLifecycle()
+    val appRelease by viewModel.appRelease.collectAsStateWithLifecycle()
+    val adminBroadcast by viewModel.adminBroadcast.collectAsStateWithLifecycle()
+
+    var dismissedBroadcastId by remember(context) {
+        mutableStateOf(AppUpdatePrefs.getDismissedBroadcastId(context))
+    }
+    var dismissedReleaseCode by remember(context) {
+        mutableStateOf(AppUpdatePrefs.getDismissedVersionCode(context))
+    }
+    var forceShowReleaseDialog by remember { mutableStateOf(false) }
+    var forceShowBroadcastDialog by remember { mutableStateOf(false) }
+    var lastAlertedBroadcastId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessage.collect { msg ->
@@ -188,6 +211,35 @@ private fun AuthenticatedTaxiApp(
         RideSoundManager.ensureLoaded(context)
         viewModel.soundEvent.collect { event ->
             RideSoundManager.play(context, event)
+        }
+    }
+
+    // Global foreground live GPS stream across all tabs (Radar, Active Ride, Chat, Profile)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasLiveLocationPermission by remember {
+        mutableStateOf(LocationHelper.hasLocationPermission(context))
+    }
+    var isLiveGpsEnabled by remember {
+        mutableStateOf(LocationHelper.isLocationServiceEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasLiveLocationPermission = LocationHelper.hasLocationPermission(context)
+                isLiveGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(hasLiveLocationPermission, isLiveGpsEnabled, context) {
+        if (!hasLiveLocationPermission || !isLiveGpsEnabled) return@LaunchedEffect
+        LocationHelper.observeLocationUpdates(
+            context = context,
+            intervalMs = 2500L,
+            minDistanceMeters = 2f
+        ).collect { point ->
+            viewModel.updateUserLocation(point)
         }
     }
 
@@ -260,6 +312,17 @@ private fun AuthenticatedTaxiApp(
     LaunchedEffect(activeRole, selectedTab) {
         if (activeRole != UserRole.DRIVER && selectedTab == TaxiTab.EARNINGS) {
             viewModel.selectTab(TaxiTab.RADAR)
+        }
+    }
+
+    val activeBroadcastForRole = remember(adminBroadcast, activeRole) {
+        adminBroadcast?.takeIf { it.appliesToRole(activeRole) }
+    }
+    LaunchedEffect(activeBroadcastForRole?.broadcastId) {
+        val bc = activeBroadcastForRole ?: return@LaunchedEffect
+        if (bc.broadcastId != dismissedBroadcastId && bc.broadcastId != lastAlertedBroadcastId) {
+            lastAlertedBroadcastId = bc.broadcastId
+            RideSoundManager.play(context, RideSoundEvent.NEW_MESSAGE)
         }
     }
 
@@ -427,12 +490,18 @@ private fun AuthenticatedTaxiApp(
                             TaxiTab.ADMIN -> if (isAdmin) {
                                 AdminApprovalScreen(
                                     applicationsState = allDriverAppsState,
+                                    appRelease = appRelease,
+                                    adminBroadcast = adminBroadcast,
                                     isBusy = isBusy,
                                     selectedDocs = selectedDriverDocs,
                                     isLoadingDocs = isLoadingDocs,
                                     onLoadDriverDocs = viewModel::loadDriverDocs,
                                     onClearDriverDocs = viewModel::clearDriverDocs,
-                                    onReviewDriver = viewModel::reviewDriverApplication
+                                    onReviewDriver = viewModel::reviewDriverApplication,
+                                    onPublishBroadcast = viewModel::publishAdminBroadcast,
+                                    onClearBroadcast = viewModel::deactivateAdminBroadcast,
+                                    onPublishRelease = viewModel::publishAppRelease,
+                                    onClearRelease = viewModel::clearAppRelease
                                 )
                             }
 
@@ -446,6 +515,16 @@ private fun AuthenticatedTaxiApp(
                                     myDriverApp != null -> DriverApprovalStatus.safeValueOf(myDriverApp.status)
                                     else -> null
                                 },
+                                appRelease = appRelease,
+                                hasActiveBroadcast = activeBroadcastForRole != null,
+                                onCheckUpdate = {
+                                    if (isNewerReleaseAvailable(appRelease)) {
+                                        forceShowReleaseDialog = true
+                                    } else {
+                                        viewModel.showMessage("لديك أحدث إصدار متوفر حالياً ✓")
+                                    }
+                                },
+                                onOpenBroadcast = { forceShowBroadcastDialog = true },
                                 isBusy = isBusy,
                                 onSaveProfile = viewModel::saveDriverProfile,
                                 onSignOut = {
@@ -457,6 +536,43 @@ private fun AuthenticatedTaxiApp(
                 }
             }
         }
+    }
+
+    // Global real-time app update & admin broadcast dialogs
+    val releaseToShow = appRelease?.takeIf { rel ->
+        isNewerReleaseAvailable(rel) && (
+            rel.forceUpdate ||
+                forceShowReleaseDialog ||
+                rel.latestVersionCode > dismissedReleaseCode
+            )
+    }
+    if (releaseToShow != null) {
+        AppReleaseUpdateDialog(
+            release = releaseToShow,
+            onUpdateClick = { url ->
+                openSafeHttpsUrl(context, url, viewModel::showMessage)
+            },
+            onDismiss = {
+                forceShowReleaseDialog = false
+                dismissedReleaseCode = releaseToShow.latestVersionCode
+                AppUpdatePrefs.setDismissedVersionCode(context, releaseToShow.latestVersionCode)
+            }
+        )
+    } else if (activeBroadcastForRole != null && (forceShowBroadcastDialog || activeBroadcastForRole.broadcastId != dismissedBroadcastId)) {
+        AdminBroadcastDialog(
+            broadcast = activeBroadcastForRole,
+            onActionClick = { url ->
+                openSafeHttpsUrl(context, url, viewModel::showMessage)
+                forceShowBroadcastDialog = false
+                dismissedBroadcastId = activeBroadcastForRole.broadcastId
+                AppUpdatePrefs.setDismissedBroadcastId(context, activeBroadcastForRole.broadcastId)
+            },
+            onDismiss = {
+                forceShowBroadcastDialog = false
+                dismissedBroadcastId = activeBroadcastForRole.broadcastId
+                AppUpdatePrefs.setDismissedBroadcastId(context, activeBroadcastForRole.broadcastId)
+            }
+        )
     }
 }
 

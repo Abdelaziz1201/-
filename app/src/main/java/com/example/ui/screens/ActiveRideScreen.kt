@@ -144,36 +144,87 @@ fun ActiveRideScreen(
                     (onlineDriversState as? UiState.Success)?.data
                         ?.firstOrNull { it.driverId == activeRide.assignedDriverId }
                 } else null
-                val trackedDriverPoint = trackedDriver?.let { d ->
-                    if (d.lat != null && d.lng != null) GeoPoint(d.lat, d.lng) else null
-                }
-                val trackedDriverLabel = trackedDriver?.let { d ->
-                    "السائق ${d.displayName.ifBlank { activeRide.assignedDriverName.ifBlank { "طاكسي" } }}"
+                val trackedDriverPoint = if (role == UserRole.PASSENGER) {
+                    when {
+                        activeRide.driverLat != null && activeRide.driverLng != null ->
+                            GeoPoint(activeRide.driverLat, activeRide.driverLng)
+                        trackedDriver?.lat != null && trackedDriver.lng != null ->
+                            GeoPoint(trackedDriver.lat, trackedDriver.lng)
+                        else -> null
+                    }
+                } else null
+                val trackedDriverLabel = activeRide.assignedTaxiNumber.ifBlank {
+                    trackedDriver?.taxiNumber.orEmpty()
+                }.ifBlank {
+                    activeRide.assignedDriverName.ifBlank { "طاكسي" }
                 }
 
-                NadorGoogleMap(
-                    rides = emptyList(),
-                    selectedRideId = null,
-                    onRidePinClick = {},
-                    focusedRoute = FocusedRoutePoints(
-                        pickupKey = activeRide.pickupKey,
-                        dropoffKey = activeRide.dropoffKey,
-                        pickupLabel = activeRide.pickupArea,
-                        dropoffLabel = activeRide.dropoffArea,
-                        pickupLat = activeRide.pickupLat,
-                        pickupLng = activeRide.pickupLng,
-                        dropoffLat = activeRide.dropoffLat,
-                        dropoffLng = activeRide.dropoffLng
-                    ),
-                    userLocation = userLocation,
-                    trackedDriverLocation = trackedDriverPoint,
-                    trackedDriverLabel = trackedDriverLabel,
-                    onLocationDetected = onLocationDetected,
-                    onLocationError = onLocationMessage,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NadorGoogleMap(
+                        rides = emptyList(),
+                        selectedRideId = null,
+                        onRidePinClick = {},
+                        focusedRoute = FocusedRoutePoints(
+                            pickupKey = activeRide.pickupKey,
+                            dropoffKey = activeRide.dropoffKey,
+                            pickupLabel = activeRide.pickupArea,
+                            dropoffLabel = activeRide.dropoffArea,
+                            pickupLat = activeRide.pickupLat,
+                            pickupLng = activeRide.pickupLng,
+                            dropoffLat = activeRide.dropoffLat,
+                            dropoffLng = activeRide.dropoffLng
+                        ),
+                        activeRideStatus = status,
+                        userLocation = userLocation,
+                        trackedDriverLocation = trackedDriverPoint,
+                        trackedDriverLabel = trackedDriverLabel,
+                        onLocationDetected = onLocationDetected,
+                        onLocationError = onLocationMessage,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(290.dp)
+                    )
+
+                    // Real-time tracking indicator strip
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (role == UserRole.DRIVER || trackedDriverPoint != null) {
+                            brand.emeraldOnline.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (role == UserRole.DRIVER || trackedDriverPoint != null) {
+                                            brand.emeraldOnline
+                                        } else {
+                                            brand.amberWarm
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = when {
+                                    role == UserRole.DRIVER -> "موقعك يُرسل مباشرة للراكب في الوقت الفعلي"
+                                    trackedDriverPoint != null -> "تتبع الطاكسي مباشر على الخريطة الحقيقية"
+                                    else -> "في انتظار إشارة GPS المباشرة من السائق..."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
 
             item {

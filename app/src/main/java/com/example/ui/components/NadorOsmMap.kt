@@ -1,0 +1,796 @@
+package com.example.ui.components
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.provider.Settings
+import android.view.MotionEvent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.GpsOff
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
+import com.example.data.NadorLocations
+import com.example.data.OnlineDriver
+import com.example.data.RideRequest
+import com.example.data.RideStatus
+import com.example.data.TaxiType
+import com.example.location.GeoPoint
+import com.example.location.LocationHelper
+import com.example.location.RoadRoute
+import com.example.location.RoadRouteHelper
+import com.example.ui.theme.TaxiNadorThemeExtras
+import kotlinx.coroutines.launch
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint as OsmGeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
+import org.osmdroid.views.overlay.Polyline
+import java.io.File
+
+@SuppressLint("ClickableViewAccessibility")
+@Composable
+fun NadorOsmMap(
+    rides: List<RideRequest>,
+    selectedRideId: String?,
+    onRidePinClick: (RideRequest) -> Unit,
+    modifier: Modifier = Modifier,
+    onlineDrivers: List<OnlineDriver> = emptyList(),
+    showDriversMode: Boolean = false,
+    focusedRoute: FocusedRoutePoints? = null,
+    activeRideStatus: RideStatus? = null,
+    userLocation: GeoPoint? = null,
+    trackedDriverLocation: GeoPoint? = null,
+    trackedDriverLabel: String? = null,
+    onLocationDetected: (GeoPoint) -> Unit = {},
+    onLocationError: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val brand = TaxiNadorThemeExtras.brandColors
+    val colorScheme = MaterialTheme.colorScheme
+
+    // Configure OSMDroid once using app cache directory (no extra storage permission required)
+    remember(context) {
+        val cfg = Configuration.getInstance()
+        val appCtx = context.applicationContext
+        val baseDir = File(appCtx.cacheDir, "osmdroid").apply { mkdirs() }
+        val tileDir = File(baseDir, "tiles").apply { mkdirs() }
+        cfg.osmdroidBasePath = baseDir
+        cfg.osmdroidTileCache = tileDir
+        cfg.userAgentValue = "TaxiNador/${BuildConfig.VERSION_NAME} (${appCtx.packageName})"
+        cfg.cacheMapTileCount = 120
+        true
+    }
+
+    var hasLocationPermission by remember {
+        mutableStateOf(LocationHelper.hasLocationPermission(context))
+    }
+    var isGpsEnabled by remember {
+        mutableStateOf(LocationHelper.isLocationServiceEnabled(context))
+    }
+    var isLocating by remember { mutableStateOf(false) }
+    var followUser by remember { mutableStateOf(false) }
+    var hasAutoCenteredInitial by remember { mutableStateOf(false) }
+    var mapViewRef by remember { mutableStateOf<MapView?>(null) }
+
+    // Real road routes fetched asynchronously via OSRM
+    var primaryRoadRoute by remember { mutableStateOf<RoadRoute?>(null) }
+    var tripRoadRoute by remember { mutableStateOf<RoadRoute?>(null) }
+
+    // Refresh permission and GPS toggle state whenever user returns from Settings
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasLocationPermission = LocationHelper.hasLocationPermission(context)
+                    isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+                    mapViewRef?.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    mapViewRef?.onPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { mapViewRef?.onDetach() }
+        }
+    }
+
+    // Resolve route coordinates safely
+    val pickupPoint: GeoPoint? = remember(focusedRoute) {
+        focusedRoute?.resolvePickupLatLng()?.let { GeoPoint(it.latitude, it.longitude) }
+    }
+    val dropoffPoint: GeoPoint? = remember(focusedRoute) {
+        focusedRoute?.resolveDropoffLatLng()?.let { GeoPoint(it.latitude, it.longitude) }
+    }
+
+    // Quantize live driver GPS so OSRM isn't spammed on tiny <40m jitter
+    val driverRouteBucket = trackedDriverLocation?.let {
+        "${(it.latitude * 2500).toInt()}_${(it.longitude * 2500).toInt()}"
+    }
+
+    // Fetch real street path for pickup -> dropoff
+    LaunchedEffect(pickupPoint, dropoffPoint) {
+        if (pickupPoint != null && dropoffPoint != null) {
+            tripRoadRoute = RoadRouteHelper.fetchDrivingRoute(pickupPoint, dropoffPoint)
+        } else {
+            tripRoadRoute = null
+        }
+    }
+
+    // Fetch live approach/active street path from moving driver (or user driver)
+    val liveFrom: GeoPoint? = when {
+        activeRideStatus == RideStatus.IN_PROGRESS && trackedDriverLocation != null -> trackedDriverLocation
+        activeRideStatus == RideStatus.IN_PROGRESS && userLocation != null -> userLocation
+        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE, RideStatus.ARRIVED) && trackedDriverLocation != null -> trackedDriverLocation
+        else -> null
+    }
+    val liveTo: GeoPoint? = when {
+        activeRideStatus == RideStatus.IN_PROGRESS -> dropoffPoint
+        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE, RideStatus.ARRIVED) -> pickupPoint
+        else -> null
+    }
+
+    val liveFromBucket = liveFrom?.let {
+        "${(it.latitude * 2500).toInt()}_${(it.longitude * 2500).toInt()}"
+    }
+
+    LaunchedEffect(liveFromBucket, liveTo, activeRideStatus) {
+        if (liveFrom != null && liveTo != null) {
+            primaryRoadRoute = RoadRouteHelper.fetchDrivingRoute(liveFrom, liveTo)
+        } else {
+            primaryRoadRoute = null
+        }
+    }
+
+    // Smooth helper to fit camera to current points
+    fun fitMapToContext(map: MapView?) {
+        val target = map ?: return
+        val pts = mutableListOf<OsmGeoPoint>()
+        if (pickupPoint != null) pts.add(OsmGeoPoint(pickupPoint.latitude, pickupPoint.longitude))
+        if (dropoffPoint != null) pts.add(OsmGeoPoint(dropoffPoint.latitude, dropoffPoint.longitude))
+        if (trackedDriverLocation != null) pts.add(OsmGeoPoint(trackedDriverLocation.latitude, trackedDriverLocation.longitude))
+        if (pts.isEmpty() && userLocation != null) {
+            pts.add(OsmGeoPoint(userLocation.latitude, userLocation.longitude))
+        }
+        target.post {
+            runCatching {
+                when {
+                    pts.size >= 2 -> {
+                        val box = BoundingBox.fromGeoPointsSafe(pts)
+                        val padded = box.increaseByScale(1.38f)
+                        target.zoomToBoundingBox(padded, true, 64)
+                    }
+                    pts.size == 1 -> {
+                        target.controller.animateTo(pts.first(), 15.8, 450L)
+                    }
+                    else -> {
+                        target.controller.animateTo(
+                            OsmGeoPoint(LocationHelper.NADOR_CENTER.latitude, LocationHelper.NADOR_CENTER.longitude),
+                            13.8,
+                            450L
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Auto-fit when focused route changes
+    LaunchedEffect(focusedRoute?.pickupKey, focusedRoute?.dropoffKey, mapViewRef, driverRouteBucket != null) {
+        val map = mapViewRef ?: return@LaunchedEffect
+        if (focusedRoute != null && !followUser) {
+            fitMapToContext(map)
+        }
+    }
+
+    // Center smoothly on user when following or on first GPS fix
+    LaunchedEffect(userLocation, mapViewRef, followUser) {
+        val map = mapViewRef ?: return@LaunchedEffect
+        val pt = userLocation ?: return@LaunchedEffect
+        if (followUser || (!hasAutoCenteredInitial && focusedRoute == null)) {
+            hasAutoCenteredInitial = true
+            map.post {
+                runCatching {
+                    map.controller.animateTo(OsmGeoPoint(pt.latitude, pt.longitude), 15.6, 400L)
+                }
+            }
+        }
+    }
+
+    suspend fun locateAndCenter() {
+        isLocating = true
+        isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+        if (!isGpsEnabled) {
+            isLocating = false
+            onLocationError("خدمة الموقع (GPS) غير مفعّلة في الهاتف. يرجى تشغيلها.")
+            runCatching {
+                val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
+            return
+        }
+        val point = LocationHelper.fetchCurrentLocation(context)
+        isLocating = false
+        if (point != null) {
+            onLocationDetected(point)
+            followUser = true
+            mapViewRef?.post {
+                runCatching {
+                    mapViewRef?.controller?.animateTo(
+                        OsmGeoPoint(point.latitude, point.longitude),
+                        16.2,
+                        450L
+                    )
+                }
+            }
+        } else {
+            onLocationError("تعذر الحصول على إشارة GPS. تأكد من تفعيل الموقع بالهاتف.")
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        hasLocationPermission = granted
+        isGpsEnabled = LocationHelper.isLocationServiceEnabled(context)
+        if (granted) {
+            scope.launch { locateAndCenter() }
+        } else {
+            onLocationError("تم رفض إذن الموقع. يمكنك تفعيله من الإعدادات لتتبع GPS.")
+        }
+    }
+
+    fun requestGps() {
+        val granted = LocationHelper.hasLocationPermission(context)
+        hasLocationPermission = granted
+        if (granted) {
+            scope.launch { locateAndCenter() }
+        } else {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    val isGpsTracking = hasLocationPermission && isGpsEnabled
+    val gpsStatusLabel = when {
+        !hasLocationPermission -> "فعّل GPS"
+        !isGpsEnabled -> "GPS متوقف"
+        userLocation != null -> {
+            val acc = userLocation.accuracyMeters?.toInt()
+            if (acc != null && acc > 0) "GPS مباشر (±${acc}م)" else "GPS مباشر"
+        }
+        else -> "جارٍ تحديد GPS..."
+    }
+
+    // Live ETA/Distance badge text during an active ride
+    val activeRoute = primaryRoadRoute ?: tripRoadRoute
+    val etaBannerText = when {
+        activeRideStatus == RideStatus.IN_PROGRESS && activeRoute != null ->
+            "الوجهة: ${activeRoute.distanceKm} كم • ~${activeRoute.durationMinutes} د"
+        activeRideStatus == RideStatus.ARRIVED ->
+            "وصل السائق إلى نقطة الانطلاق!"
+        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE) && primaryRoadRoute != null ->
+            "السائق يبعد ${primaryRoadRoute!!.distanceKm} كم • ~${primaryRoadRoute!!.durationMinutes} د"
+        focusedRoute != null && tripRoadRoute != null ->
+            "المسافة: ${tripRoadRoute!!.distanceKm} كم • ~${tripRoadRoute!!.durationMinutes} د"
+        else -> null
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(22.dp)),
+        color = brand.mapLand,
+        tonalElevation = 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("osm_real_map_view"),
+                factory = { ctx ->
+                    MapView(ctx).apply {
+                        setTileSource(TileSourceFactory.MAPNIK)
+                        setMultiTouchControls(true)
+                        isTilesScaledToDpi = true
+                        zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+                        minZoomLevel = 10.5
+                        maxZoomLevel = 19.0
+                        controller.setZoom(14.0)
+                        controller.setCenter(
+                            OsmGeoPoint(
+                                LocationHelper.NADOR_CENTER.latitude,
+                                LocationHelper.NADOR_CENTER.longitude
+                            )
+                        )
+                        // Prevent parent LazyColumn from hijacking map drag/zoom gestures
+                        setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    followUser = false
+                                }
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                            }
+                            false
+                        }
+                        onResume()
+                        mapViewRef = this
+                    }
+                },
+                update = { map ->
+                    map.overlays.clear()
+
+                    // 1) Trip Route Polyline (pickup -> dropoff)
+                    val tripPts = tripRoadRoute?.points
+                        ?: if (pickupPoint != null && dropoffPoint != null) listOf(pickupPoint, dropoffPoint) else emptyList()
+                    if (tripPts.size >= 2) {
+                        val tripLine = Polyline(map).apply {
+                            setPoints(tripPts.map { OsmGeoPoint(it.latitude, it.longitude) })
+                            outlinePaint.color = if (primaryRoadRoute != null && activeRideStatus != RideStatus.IN_PROGRESS) {
+                                AndroidColor.parseColor("#88666E7A")
+                            } else {
+                                AndroidColor.parseColor("#D9202C")
+                            }
+                            outlinePaint.strokeWidth = if (primaryRoadRoute != null && activeRideStatus != RideStatus.IN_PROGRESS) 7f else 11f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
+                        map.overlays.add(tripLine)
+                    }
+
+                    // 2) Live Approach/Active Polyline (driver live GPS -> pickup or destination)
+                    val livePts = primaryRoadRoute?.points.orEmpty()
+                    if (livePts.size >= 2) {
+                        val liveLine = Polyline(map).apply {
+                            setPoints(livePts.map { OsmGeoPoint(it.latitude, it.longitude) })
+                            outlinePaint.color = AndroidColor.parseColor("#1976D2")
+                            outlinePaint.strokeWidth = 12f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
+                        map.overlays.add(liveLine)
+                    }
+
+                    // 3) User GPS Accuracy Halo & Blue Dot
+                    if (userLocation != null) {
+                        val center = OsmGeoPoint(userLocation.latitude, userLocation.longitude)
+                        val radiusMeters = (userLocation.accuracyMeters ?: 35f).toDouble().coerceIn(18.0, 220.0)
+                        val accuracyCircle = Polygon(map).apply {
+                            points = Polygon.pointsAsCircle(center, radiusMeters)
+                            fillPaint.color = AndroidColor.parseColor("#2A2196F3")
+                            outlinePaint.color = AndroidColor.parseColor("#882196F3")
+                            outlinePaint.strokeWidth = 2.5f
+                        }
+                        map.overlays.add(accuracyCircle)
+
+                        val userMarker = Marker(map).apply {
+                            position = center
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            title = "موقعك الحالي"
+                            icon = createUserBlueDotDrawable(context)
+                        }
+                        map.overlays.add(userMarker)
+                    }
+
+                    // 4) Pickup & Dropoff Markers (Active Ride or Passenger Route)
+                    if (focusedRoute != null && pickupPoint != null && dropoffPoint != null) {
+                        val startMarker = Marker(map).apply {
+                            position = OsmGeoPoint(pickupPoint.latitude, pickupPoint.longitude)
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            title = "نقطة الانطلاق"
+                            snippet = focusedRoute.pickupLabel
+                            icon = createPinBadgeDrawable(
+                                context = context,
+                                label = "انطلاق",
+                                fillHex = "#1B8E4B"
+                            )
+                        }
+                        val endMarker = Marker(map).apply {
+                            position = OsmGeoPoint(dropoffPoint.latitude, dropoffPoint.longitude)
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            title = "الوجهة"
+                            snippet = focusedRoute.dropoffLabel
+                            icon = createPinBadgeDrawable(
+                                context = context,
+                                label = "وجهة",
+                                fillHex = "#D9202C"
+                            )
+                        }
+                        map.overlays.add(startMarker)
+                        map.overlays.add(endMarker)
+                    }
+
+                    // 5) Tracked Live Driver Taxi Marker (real-time moving taxi during accepted ride!)
+                    if (trackedDriverLocation != null) {
+                        val driverMarker = Marker(map).apply {
+                            position = OsmGeoPoint(
+                                trackedDriverLocation.latitude,
+                                trackedDriverLocation.longitude
+                            )
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            title = trackedDriverLabel ?: "موقع السائق المباشر"
+                            icon = createTaxiBadgeDrawable(
+                                context = context,
+                                label = trackedDriverLabel?.take(12)?.ifBlank { "طاكسي" } ?: "طاكسي",
+                                bgHex = "#D9202C",
+                                ringHex = "#10B981"
+                            )
+                        }
+                        map.overlays.add(driverMarker)
+                    }
+
+                    // 6) Online Drivers Mode (Passenger browsing taxis)
+                    if (showDriversMode) {
+                        onlineDrivers.take(20).forEach { driver ->
+                            val pt = if (driver.lat != null && driver.lng != null) {
+                                OsmGeoPoint(driver.lat, driver.lng)
+                            } else {
+                                val lm = NadorLocations.find(driver.zoneKey) ?: NadorLocations.all.first()
+                                OsmGeoPoint(lm.lat, lm.lng)
+                            }
+                            val taxiType = TaxiType.safeValueOf(driver.taxiType)
+                            val marker = Marker(map).apply {
+                                position = pt
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                title = driver.displayName.ifBlank { "سائق طاكسي" }
+                                snippet = "${taxiType.labelAr} • ${driver.preferredZone}"
+                                icon = createTaxiBadgeDrawable(
+                                    context = context,
+                                    label = driver.taxiNumber.ifBlank { if (taxiType == TaxiType.PETIT) "ص" else "ك" },
+                                    bgHex = if (taxiType == TaxiType.PETIT) "#D9202C" else "#0F766E",
+                                    ringHex = "#10B981"
+                                )
+                            }
+                            map.overlays.add(marker)
+                        }
+                    }
+
+                    // 7) Open Rides Mode (Driver Radar browsing requests)
+                    if (focusedRoute == null && !showDriversMode) {
+                        rides.take(20).forEach { ride ->
+                            val pt = if (ride.pickupLat != null && ride.pickupLng != null) {
+                                OsmGeoPoint(ride.pickupLat, ride.pickupLng)
+                            } else {
+                                val lm = NadorLocations.find(ride.pickupKey) ?: NadorLocations.all.first()
+                                OsmGeoPoint(lm.lat, lm.lng)
+                            }
+                            val isSelected = ride.id == selectedRideId
+                            val taxiType = TaxiType.safeValueOf(ride.taxiType)
+                            val bgHex = when {
+                                isSelected -> "#F59E0B"
+                                taxiType == TaxiType.PETIT -> "#D9202C"
+                                else -> "#0F766E"
+                            }
+                            val marker = Marker(map).apply {
+                                position = pt
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                title = "${ride.offeredFareDh} د.م. • ${ride.passengerName}"
+                                snippet = "${ride.pickupArea} ← ${ride.dropoffArea}"
+                                icon = createPinBadgeDrawable(
+                                    context = context,
+                                    label = "${ride.offeredFareDh} د",
+                                    fillHex = bgHex
+                                )
+                                setOnMarkerClickListener { _, _ ->
+                                    onRidePinClick(ride)
+                                    false
+                                }
+                            }
+                            map.overlays.add(marker)
+                        }
+                    }
+
+                    map.invalidate()
+                }
+            )
+
+            // Top-Start Legend pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colorScheme.surface.copy(alpha = 0.92f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = when {
+                        trackedDriverLocation != null -> "تتبع مباشر • خريطة الناظور"
+                        focusedRoute != null -> "مسار الرحلة • خريطة حقيقية"
+                        showDriversMode -> "سائقون متصلون (${onlineDrivers.size})"
+                        else -> "طلبات الناظور (${rides.size})"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onSurface
+                )
+            }
+
+            // Top-End Clickable Live GPS Status Pill
+            val gpsColor = when {
+                isGpsTracking && userLocation != null -> brand.emeraldOnline
+                isGpsTracking -> colorScheme.primary
+                else -> colorScheme.error
+            }
+            val gpsIcon = when {
+                isGpsTracking && userLocation != null -> Icons.Rounded.GpsFixed
+                isGpsTracking -> Icons.Rounded.GpsNotFixed
+                else -> Icons.Rounded.GpsOff
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colorScheme.surface.copy(alpha = 0.94f),
+                onClick = ::requestGps,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .testTag("map_gps_status_chip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = gpsIcon,
+                        contentDescription = gpsStatusLabel,
+                        tint = gpsColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = gpsStatusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSurface
+                    )
+                }
+            }
+
+            // Bottom-Start Live Distance & ETA Badge
+            if (etaBannerText != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colorScheme.surface.copy(alpha = 0.95f),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Navigation,
+                            contentDescription = null,
+                            tint = Color(0xFF1976D2),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = etaBannerText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // Bottom-End Control Stack (Fit Route + My Location GPS)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (focusedRoute != null || trackedDriverLocation != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colorScheme.surface.copy(alpha = 0.95f),
+                        shadowElevation = 4.dp
+                    ) {
+                        IconButton(
+                            onClick = {
+                                followUser = false
+                                fitMapToContext(mapViewRef)
+                            },
+                            modifier = Modifier.testTag("map_fit_route_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FitScreen,
+                                contentDescription = "إظهار المسار بالكامل",
+                                tint = colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = colorScheme.surface.copy(alpha = 0.95f),
+                    shadowElevation = 4.dp
+                ) {
+                    IconButton(
+                        onClick = ::requestGps,
+                        enabled = !isLocating,
+                        modifier = Modifier.testTag("map_my_location_button")
+                    ) {
+                        if (isLocating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isGpsTracking && userLocation != null) Icons.Rounded.GpsFixed else Icons.Rounded.MyLocation,
+                                contentDescription = "تحديد موقعي عبر GPS",
+                                tint = if (isGpsTracking && userLocation != null) Color(0xFF1976D2) else colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun createUserBlueDotDrawable(context: Context): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val size = (28 * density).toInt().coerceAtLeast(24)
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
+    val cy = size / 2f
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = AndroidColor.parseColor("#332196F3")
+    canvas.drawCircle(cx, cy, cx, paint)
+    paint.color = AndroidColor.WHITE
+    canvas.drawCircle(cx, cy, cx * 0.62f, paint)
+    paint.color = AndroidColor.parseColor("#1976D2")
+    canvas.drawCircle(cx, cy, cx * 0.44f, paint)
+    return BitmapDrawable(context.resources, bmp)
+}
+
+private fun createPinBadgeDrawable(
+    context: Context,
+    label: String,
+    fillHex: String
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        textSize = 11.5f * density
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    val textW = textPaint.measureText(label)
+    val h = (26 * density).toInt().coerceAtLeast(26)
+    val w = (textW + 18 * density).toInt().coerceAtLeast((36 * density).toInt())
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val rect = RectF(1.5f * density, 1.5f * density, w - 1.5f * density, h - 1.5f * density)
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(fillHex)
+        style = Paint.Style.FILL
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+    }
+    val radius = h / 2f
+    canvas.drawRoundRect(rect, radius, radius, bgPaint)
+    canvas.drawRoundRect(rect, radius, radius, borderPaint)
+    val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(label, rect.centerX(), baseline, textPaint)
+    return BitmapDrawable(context.resources, bmp)
+}
+
+private fun createTaxiBadgeDrawable(
+    context: Context,
+    label: String,
+    bgHex: String,
+    ringHex: String
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val cleanLabel = "TAXI $label".take(11)
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        textSize = 10.5f * density
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    val textW = textPaint.measureText(cleanLabel)
+    val h = (28 * density).toInt().coerceAtLeast(28)
+    val w = (textW + 18 * density).toInt().coerceAtLeast((44 * density).toInt())
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val rect = RectF(2f * density, 2f * density, w - 2f * density, h - 2f * density)
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(bgHex)
+        style = Paint.Style.FILL
+    }
+    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor(ringHex)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+    }
+    val radius = h / 2f
+    canvas.drawRoundRect(rect, radius, radius, bgPaint)
+    canvas.drawRoundRect(rect, radius, radius, ringPaint)
+    val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(cleanLabel, rect.centerX(), baseline, textPaint)
+    return BitmapDrawable(context.resources, bmp)
+}

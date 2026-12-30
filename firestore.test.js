@@ -227,6 +227,22 @@ test("Full ride request & bidding lifecycle", async () => {
       updatedAt: new Date(Date.now() - 400),
     })
   );
+  // Assigned driver streams live GPS coordinates during active ride
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_1").update({
+      driverLat: 35.1712,
+      driverLng: -2.9325,
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  // Other user cannot spoof driver coordinates
+  await assertFails(
+    otherDb.collection("rideRequests").doc("ride_1").update({
+      driverLat: 35.1700,
+      driverLng: -2.9300,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
   await assertSucceeds(
     driverDb.collection("rideRequests").doc("ride_1").update({
       status: "COMPLETED",
@@ -337,4 +353,81 @@ test("Participant-only live chat messages during active rides", async () => {
   // Messages are immutable (cannot update or delete)
   await assertFails(msgRef.update({ text: "معدل" }));
   await assertFails(msgRef.delete());
+});
+
+test("Only verified admin can publish app releases and broadcasts; signed-in users can read", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid", {
+    email: "Abdelazizsekali93@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const userDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Unauthenticated cannot read
+  await assertFails(unauthDb.collection("appConfig").doc("appRelease").get());
+
+  // Non-admin cannot publish release or broadcast
+  await assertFails(
+    userDb.collection("appConfig").doc("appRelease").set({
+      latestVersionCode: 6,
+      latestVersionName: "5.1",
+      title: "تحديث مزيف",
+      releaseNotes: "وصف",
+      forceUpdate: false,
+      updatedBy: PASSENGER_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Admin can publish valid release with HTTPS URL
+  await assertSucceeds(
+    adminDb.collection("appConfig").doc("appRelease").set({
+      latestVersionCode: 6,
+      latestVersionName: "5.1",
+      title: "تحديث جديد متوفر",
+      releaseNotes: "تحسين الخريطة وإضافة أصوات جديدة",
+      updateUrl: "https://github.com/example/taxi-nador/releases/latest",
+      forceUpdate: false,
+      updatedBy: "admin_uid",
+      updatedAt: now,
+    })
+  );
+
+  // Non-HTTPS URL rejected even for admin
+  await assertFails(
+    adminDb.collection("appConfig").doc("appRelease").set({
+      latestVersionCode: 6,
+      latestVersionName: "5.1",
+      title: "تحديث غير آمن",
+      releaseNotes: "وصف",
+      updateUrl: "javascript:alert(1)",
+      forceUpdate: false,
+      updatedBy: "admin_uid",
+      updatedAt: now,
+    })
+  );
+
+  // Signed-in users can read the release
+  await assertSucceeds(userDb.collection("appConfig").doc("appRelease").get());
+
+  // Admin can publish live broadcast and clear it
+  await assertSucceeds(
+    adminDb.collection("appConfig").doc("broadcast").set({
+      broadcastId: "bc_test_001",
+      title: "إشعار هام",
+      message: "تم تحسين التتبع المباشر للرحلات",
+      targetAudience: "ALL",
+      broadcastType: "UPDATE",
+      actionUrl: "https://example.com/update",
+      actionLabel: "التفاصيل",
+      active: true,
+      updatedBy: "admin_uid",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(userDb.collection("appConfig").doc("broadcast").get());
+  await assertFails(
+    userDb.collection("appConfig").doc("broadcast").update({ active: false, updatedAt: now })
+  );
 });

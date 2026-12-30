@@ -1089,6 +1089,33 @@ class TaxiRepository(
         }
     }
 
+    suspend fun updateActiveRideDriverLocation(
+        rideId: String,
+        lat: Double,
+        lng: Double
+    ): Result<Unit> {
+        var docPath = "rideRequests/$rideId"
+        return try {
+            requireUserId()
+            if (rideId.isBlank()) return Result.success(Unit)
+            val ref = db.collection("rideRequests").document(rideId)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "driverLat" to lat.coerceIn(-90.0, 90.0),
+                    "driverLng" to lng.coerceIn(-180.0, 180.0),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // ─── In-Ride Live Chat ──────────────────────────────────────────────────
 
     fun observeRideMessages(
@@ -1159,6 +1186,156 @@ class TaxiRepository(
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
+    }
+
+    // ─── Admin Remote Updates & Live Broadcasts (/appConfig) ────────────────
+
+    fun observeAppRelease(userId: String): Flow<AppReleaseConfig?> =
+        db.collection("appConfig").document("appRelease")
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) null
+                else snapshot.toObject(AppReleaseConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.GET, "appConfig/appRelease")
+                throw error
+            }
+
+    fun observeAdminBroadcast(userId: String): Flow<AdminBroadcast?> =
+        db.collection("appConfig").document("broadcast")
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) null
+                else snapshot.toObject(AdminBroadcast::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.GET, "appConfig/broadcast")
+                throw error
+            }
+
+    suspend fun publishAppRelease(
+        latestVersionCode: Long,
+        latestVersionName: String,
+        title: String,
+        releaseNotes: String,
+        updateUrl: String,
+        forceUpdate: Boolean
+    ): Result<Unit> {
+        val docPath = "appConfig/appRelease"
+        return try {
+            val uid = requireUserId()
+            val cleanCode = latestVersionCode.coerceIn(1L, 99999L)
+            val cleanName = latestVersionName.trim().take(24)
+            val cleanTitle = title.trim().take(80)
+            val cleanNotes = releaseNotes.trim().take(600)
+            val cleanUrl = updateUrl.trim().take(300)
+            require(cleanName.isNotEmpty()) { "يرجى إدخال اسم الإصدار" }
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان التحديث" }
+            require(cleanNotes.isNotEmpty()) { "يرجى كتابة وصف التحديث" }
+            require(cleanUrl.isEmpty() || isValidHttpsUrl(cleanUrl)) {
+                "يجب أن يبدأ الرابط بـ https://"
+            }
+            val payload = mutableMapOf<String, Any>(
+                "latestVersionCode" to cleanCode,
+                "latestVersionName" to cleanName,
+                "title" to cleanTitle,
+                "releaseNotes" to cleanNotes,
+                "forceUpdate" to forceUpdate,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanUrl.isNotEmpty()) {
+                payload["updateUrl"] = cleanUrl
+            }
+            db.collection("appConfig").document("appRelease").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAppRelease(): Result<Unit> {
+        val docPath = "appConfig/appRelease"
+        return try {
+            requireUserId()
+            db.collection("appConfig").document("appRelease").delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishAdminBroadcast(
+        title: String,
+        message: String,
+        audience: BroadcastAudience,
+        type: BroadcastType,
+        actionUrl: String,
+        actionLabel: String
+    ): Result<Unit> {
+        val docPath = "appConfig/broadcast"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(80)
+            val cleanMessage = message.trim().take(600)
+            val cleanUrl = actionUrl.trim().take(300)
+            val cleanLabel = actionLabel.trim().take(40)
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان الإشعار" }
+            require(cleanMessage.isNotEmpty()) { "يرجى كتابة نص الإشعار أو التحديث" }
+            require(cleanUrl.isEmpty() || isValidHttpsUrl(cleanUrl)) {
+                "يجب أن يبدأ الرابط بـ https://"
+            }
+            val broadcastId = "bc_${System.currentTimeMillis()}"
+            val payload = mutableMapOf<String, Any>(
+                "broadcastId" to broadcastId,
+                "title" to cleanTitle,
+                "message" to cleanMessage,
+                "targetAudience" to audience.name,
+                "broadcastType" to type.name,
+                "active" to true,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanUrl.isNotEmpty()) {
+                payload["actionUrl"] = cleanUrl
+            }
+            if (cleanLabel.isNotEmpty()) {
+                payload["actionLabel"] = cleanLabel
+            }
+            db.collection("appConfig").document("broadcast").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deactivateAdminBroadcast(): Result<Unit> {
+        val docPath = "appConfig/broadcast"
+        return try {
+            requireUserId()
+            db.collection("appConfig").document("broadcast").delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun isValidHttpsUrl(url: String): Boolean {
+        val regex = Regex("^https://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+$")
+        return regex.matches(url)
     }
 
     private fun logStreamErrorIfActive(

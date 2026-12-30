@@ -13,7 +13,10 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -33,24 +36,43 @@ enum class RideSoundEvent(
         key = "arrived",
         labelAr = "صوت الوصول",
         descriptionAr = "يُشغَّل عند وصول سيارة الأجرة إلى نقطة الانطلاق",
-        defaultPreset = SoundPreset.URGENT
+        defaultPreset = SoundPreset.DOUBLE_BELL
     ),
     DEPARTURE(
         key = "departure",
         labelAr = "صوت الإنطلاق",
         descriptionAr = "يُشغَّل عند بدء الرحلة والإنطلاق نحو الوجهة",
         defaultPreset = SoundPreset.BRIGHT
+    ),
+    NEW_MESSAGE(
+        key = "new_message",
+        labelAr = "صوت رسائل المحادثة",
+        descriptionAr = "يُشغَّل عند وصول رسالة جديدة في المحادثة المباشرة",
+        defaultPreset = SoundPreset.SOFT_POP
     )
 }
 
-enum class SoundPreset(val id: String, val labelAr: String) {
-    CLASSIC("classic", "كلاسيكي لطيف"),
-    BRIGHT("bright", "مشرق واضح"),
-    URGENT("urgent", "تنبيه قوي للشارع"),
-    MELODY("melody", "نغمة هادئة"),
-    SYSTEM_NOTIFICATION("system", "إشعار الهاتف الافتراضي"),
-    MUTE("mute", "صامت (بدون صوت)"),
-    CUSTOM("custom", "نغمة مخصصة من الهاتف");
+enum class SoundPreset(
+    val id: String,
+    val labelAr: String,
+    val descriptionAr: String,
+    val isNew: Boolean = false
+) {
+    CLASSIC("classic", "كلاسيكي لطيف", "نغمتان ناعمتان واضحتان"),
+    BRIGHT("bright", "مشرق واضح", "سلم صاعد حيوي"),
+    URGENT("urgent", "تنبيه قوي للشارع", "رنين مزدوج عالي الوضوح"),
+    MELODY("melody", "نغمة هادئة", "وتر دافئ ومريح للأذن"),
+    TAXI_HORN("taxi_horn", "بوق طاكسي خفيف", "نفختان خفيفتان ومميزتان للطاكسي", isNew = true),
+    DOUBLE_BELL("double_bell", "جرس الاستقبال", "رنة جرس معدنية مزدوجة لامعة", isNew = true),
+    ORIENTAL_CHIME("oriental", "نغمة شرقية دافئة", "لحن مميز بمقام شرقي هادئ", isNew = true),
+    MARIMBA("marimba", "ماريمبا إيقاعية", "نقرات خشبية حيوية متتابعة", isNew = true),
+    CRYSTAL("crystal", "قطرات الكريستال", "رنين زجاجي نقي ومتلألئ", isNew = true),
+    RADAR_PING("radar_ping", "نبضة رادار", "إشارة تنبيه عصرية وسريعة", isNew = true),
+    SOFT_POP("soft_pop", "إشعار ناعم قصير", "نقرتان هادئتان وسريعتان", isNew = true),
+    ROYAL_FANFARE("fanfare", "نغمة ترحيب مميزة", "تتابع احتفالي عند القبول", isNew = true),
+    SYSTEM_NOTIFICATION("system", "إشعار الهاتف الافتراضي", "استخدام نغمة النظام"),
+    MUTE("mute", "صامت (بدون صوت)", "إيقاف صوت هذا التنبيه"),
+    CUSTOM("custom", "نغمة مخصصة من الهاتف", "ملف صوتي أو نغمة خارجية");
 
     companion object {
         val selectableBuiltIns: List<SoundPreset> = listOf(
@@ -58,6 +80,14 @@ enum class SoundPreset(val id: String, val labelAr: String) {
             BRIGHT,
             URGENT,
             MELODY,
+            TAXI_HORN,
+            DOUBLE_BELL,
+            ORIENTAL_CHIME,
+            MARIMBA,
+            CRYSTAL,
+            RADAR_PING,
+            SOFT_POP,
+            ROYAL_FANFARE,
             SYSTEM_NOTIFICATION,
             MUTE
         )
@@ -104,6 +134,11 @@ object RideSoundManager {
 
     @Volatile
     private var activeMediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
+
+    private val playbackCounter = AtomicInteger(0)
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -195,22 +230,30 @@ object RideSoundManager {
     }
 
     private fun playConfig(appContext: Context, cfg: EventSoundConfig, fallback: SoundPreset) {
+        val token = playbackCounter.incrementAndGet()
         Thread {
             try {
+                stopActivePlayers()
+                if (playbackCounter.get() != token) return@Thread
                 when (cfg.preset) {
                     SoundPreset.MUTE -> Unit
                     SoundPreset.SYSTEM_NOTIFICATION -> {
                         val played = playSystemNotification(appContext)
-                        if (!played) playSynthesized(SoundPreset.CLASSIC)
+                        if (!played && playbackCounter.get() == token) {
+                            playSynthesized(SoundPreset.CLASSIC, token)
+                        }
                     }
                     SoundPreset.CUSTOM -> {
                         val uri = cfg.customUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
                         val played = uri != null && playCustomUri(appContext, uri)
-                        if (!played) playSynthesized(fallback.takeIf { it != SoundPreset.CUSTOM && it != SoundPreset.MUTE } ?: SoundPreset.CLASSIC)
+                        if (!played && playbackCounter.get() == token) {
+                            val safeFallback = fallback
+                                .takeIf { it != SoundPreset.CUSTOM && it != SoundPreset.MUTE }
+                                ?: SoundPreset.CLASSIC
+                            playSynthesized(safeFallback, token)
+                        }
                     }
-                    SoundPreset.CLASSIC, SoundPreset.BRIGHT, SoundPreset.URGENT, SoundPreset.MELODY -> {
-                        playSynthesized(cfg.preset)
-                    }
+                    else -> playSynthesized(cfg.preset, token)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Sound playback failed", t)
@@ -276,6 +319,20 @@ object RideSoundManager {
         }
     }
 
+    private fun stopActivePlayers() {
+        stopActiveMediaPlayer()
+        val oldTrack = activeAudioTrack
+        activeAudioTrack = null
+        if (oldTrack != null) {
+            runCatching {
+                if (oldTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    oldTrack.stop()
+                }
+                oldTrack.release()
+            }
+        }
+    }
+
     private fun stopActiveMediaPlayer() {
         val old = activeMediaPlayer
         activeMediaPlayer = null
@@ -287,63 +344,168 @@ object RideSoundManager {
         }
     }
 
-    private fun playSynthesized(preset: SoundPreset) {
+    private fun playSynthesized(preset: SoundPreset, token: Int) {
         val notes: List<ToneNote> = when (preset) {
             SoundPreset.CLASSIC -> listOf(
-                ToneNote(587.33, 140, 0, 0.72),   // D5
-                ToneNote(880.00, 260, 120, 0.80)  // A5
+                ToneNote(587.33, 150, 0, 0.72, voice = ToneVoice.WARM),
+                ToneNote(880.00, 270, 125, 0.80, voice = ToneVoice.WARM)
             )
             SoundPreset.BRIGHT -> listOf(
-                ToneNote(523.25, 110, 0, 0.65),   // C5
-                ToneNote(659.25, 110, 95, 0.72),  // E5
-                ToneNote(783.99, 130, 190, 0.78), // G5
-                ToneNote(1046.50, 260, 290, 0.82) // C6
+                ToneNote(523.25, 115, 0, 0.65, voice = ToneVoice.WARM),
+                ToneNote(659.25, 115, 95, 0.72, voice = ToneVoice.WARM),
+                ToneNote(783.99, 130, 190, 0.78, voice = ToneVoice.WARM),
+                ToneNote(1046.50, 270, 290, 0.82, voice = ToneVoice.WARM)
             )
             SoundPreset.URGENT -> listOf(
-                ToneNote(987.77, 130, 0, 0.88),   // B5
-                ToneNote(1318.51, 150, 120, 0.90),// E6
-                ToneNote(987.77, 130, 310, 0.88), // B5
-                ToneNote(1318.51, 220, 430, 0.92) // E6
+                ToneNote(987.77, 130, 0, 0.88, voice = ToneVoice.WARM),
+                ToneNote(1318.51, 150, 120, 0.90, voice = ToneVoice.WARM),
+                ToneNote(987.77, 130, 310, 0.88, voice = ToneVoice.WARM),
+                ToneNote(1318.51, 220, 430, 0.92, voice = ToneVoice.WARM)
             )
             SoundPreset.MELODY -> listOf(
-                ToneNote(440.00, 220, 0, 0.58),   // A4
-                ToneNote(554.37, 220, 170, 0.62), // C#5
-                ToneNote(659.25, 320, 340, 0.66)  // E5
+                ToneNote(440.00, 230, 0, 0.58, voice = ToneVoice.WARM),
+                ToneNote(554.37, 230, 170, 0.62, voice = ToneVoice.WARM),
+                ToneNote(659.25, 340, 340, 0.66, voice = ToneVoice.WARM)
+            )
+            SoundPreset.TAXI_HORN -> listOf(
+                // Friendly double-toot dual-tone horn (F4 + A4)
+                ToneNote(349.23, 120, 0, 0.44, voice = ToneVoice.HORN),
+                ToneNote(440.00, 120, 0, 0.36, voice = ToneVoice.HORN),
+                ToneNote(349.23, 155, 165, 0.46, voice = ToneVoice.HORN),
+                ToneNote(440.00, 155, 165, 0.38, voice = ToneVoice.HORN)
+            )
+            SoundPreset.DOUBLE_BELL -> listOf(
+                // Bright reception bell ding-ding
+                ToneNote(1174.66, 360, 0, 0.62, voice = ToneVoice.BELL),
+                ToneNote(1567.98, 460, 190, 0.64, voice = ToneVoice.BELL)
+            )
+            SoundPreset.ORIENTAL_CHIME -> listOf(
+                // Hijaz-flavored motif: D5 - Eb5 - F#5 - G5 - A5
+                ToneNote(587.33, 180, 0, 0.66, voice = ToneVoice.PLUCK),
+                ToneNote(622.25, 160, 125, 0.64, voice = ToneVoice.PLUCK),
+                ToneNote(739.99, 210, 235, 0.72, voice = ToneVoice.PLUCK),
+                ToneNote(783.99, 170, 385, 0.68, voice = ToneVoice.PLUCK),
+                ToneNote(880.00, 380, 505, 0.74, voice = ToneVoice.PLUCK)
+            )
+            SoundPreset.MARIMBA -> listOf(
+                ToneNote(523.25, 150, 0, 0.74, voice = ToneVoice.MARIMBA),
+                ToneNote(659.25, 150, 85, 0.74, voice = ToneVoice.MARIMBA),
+                ToneNote(783.99, 150, 170, 0.78, voice = ToneVoice.MARIMBA),
+                ToneNote(659.25, 150, 255, 0.70, voice = ToneVoice.MARIMBA),
+                ToneNote(1046.50, 240, 340, 0.80, voice = ToneVoice.MARIMBA)
+            )
+            SoundPreset.CRYSTAL -> listOf(
+                ToneNote(1318.51, 320, 0, 0.50, voice = ToneVoice.CRYSTAL),
+                ToneNote(987.77, 300, 95, 0.44, voice = ToneVoice.CRYSTAL),
+                ToneNote(1661.22, 360, 190, 0.52, voice = ToneVoice.CRYSTAL),
+                ToneNote(1318.51, 440, 300, 0.48, voice = ToneVoice.CRYSTAL)
+            )
+            SoundPreset.RADAR_PING -> listOf(
+                ToneNote(680.00, 190, 0, 0.74, endFreqHz = 1180.0, voice = ToneVoice.SWEEP),
+                ToneNote(680.00, 210, 220, 0.40, endFreqHz = 1180.0, voice = ToneVoice.SWEEP)
+            )
+            SoundPreset.SOFT_POP -> listOf(
+                ToneNote(420.00, 75, 0, 0.68, endFreqHz = 780.0, voice = ToneVoice.POP),
+                ToneNote(560.00, 95, 95, 0.74, endFreqHz = 980.0, voice = ToneVoice.POP)
+            )
+            SoundPreset.ROYAL_FANFARE -> listOf(
+                ToneNote(392.00, 140, 0, 0.55, voice = ToneVoice.HORN),
+                ToneNote(523.25, 140, 125, 0.60, voice = ToneVoice.HORN),
+                ToneNote(659.25, 140, 250, 0.62, voice = ToneVoice.HORN),
+                ToneNote(783.99, 430, 375, 0.54, voice = ToneVoice.WARM),
+                ToneNote(523.25, 430, 375, 0.34, voice = ToneVoice.WARM),
+                ToneNote(659.25, 430, 375, 0.34, voice = ToneVoice.WARM)
             )
             else -> listOf(
-                ToneNote(587.33, 150, 0, 0.72),
-                ToneNote(880.00, 240, 130, 0.78)
+                ToneNote(587.33, 150, 0, 0.72, voice = ToneVoice.WARM),
+                ToneNote(880.00, 240, 130, 0.78, voice = ToneVoice.WARM)
             )
         }
 
-        val totalMs = notes.maxOf { it.startMs + it.durationMs } + 40
+        val totalMs = notes.maxOf { it.startMs + it.durationMs } + 50
         val totalSamples = (SAMPLE_RATE * totalMs) / 1000
         val mix = DoubleArray(totalSamples)
 
         for (note in notes) {
             val startIdx = (SAMPLE_RATE * note.startMs) / 1000
             val count = (SAMPLE_RATE * note.durationMs) / 1000
-            val fadeInSamples = min(count / 8, (SAMPLE_RATE * 12) / 1000).coerceAtLeast(1)
+            val attackMs = when (note.voice) {
+                ToneVoice.BELL, ToneVoice.CRYSTAL, ToneVoice.MARIMBA, ToneVoice.PLUCK -> 4
+                ToneVoice.POP, ToneVoice.SWEEP -> 6
+                ToneVoice.HORN -> 14
+                ToneVoice.WARM -> 12
+            }
+            val fadeInSamples = min(count / 6, (SAMPLE_RATE * attackMs) / 1000).coerceAtLeast(1)
             val fadeOutSamples = min(count / 2, (SAMPLE_RATE * 110) / 1000).coerceAtLeast(1)
+
+            var phase = 0.0
             for (i in 0 until count) {
                 val idx = startIdx + i
                 if (idx >= totalSamples) break
-                val t = i.toDouble() / SAMPLE_RATE
+                val progress = i.toDouble() / count
+                val freq = if (note.endFreqHz != null) {
+                    note.freqHz + (note.endFreqHz - note.freqHz) * progress
+                } else {
+                    note.freqHz
+                }
+                phase += 2.0 * PI * freq / SAMPLE_RATE
+
                 val attack = if (i < fadeInSamples) i.toDouble() / fadeInSamples else 1.0
                 val release = if (i >= count - fadeOutSamples) {
                     (count - i).toDouble() / fadeOutSamples
                 } else 1.0
-                val env = attack * release
-                // Warm fundamental + gentle 2nd harmonic
-                val wave = 0.80 * sin(2.0 * PI * note.freqHz * t) +
-                    0.20 * sin(2.0 * PI * note.freqHz * 2.0 * t)
+                val decay = when (note.voice) {
+                    ToneVoice.BELL -> exp(-3.4 * progress)
+                    ToneVoice.CRYSTAL -> exp(-4.0 * progress)
+                    ToneVoice.MARIMBA -> exp(-5.6 * progress)
+                    ToneVoice.PLUCK -> exp(-3.1 * progress)
+                    ToneVoice.POP -> exp(-4.5 * progress)
+                    ToneVoice.SWEEP -> exp(-2.2 * progress)
+                    ToneVoice.HORN -> 0.88 + 0.12 * sin(PI * progress)
+                    ToneVoice.WARM -> 1.0 - 0.18 * progress
+                }
+                val env = attack * release * decay
+
+                val wave = when (note.voice) {
+                    ToneVoice.WARM ->
+                        0.80 * sin(phase) +
+                            0.20 * sin(phase * 2.0)
+                    ToneVoice.BELL ->
+                        0.58 * sin(phase) +
+                            0.26 * sin(phase * 2.76) * exp(-2.0 * progress) +
+                            0.16 * sin(phase * 4.07) * exp(-4.0 * progress)
+                    ToneVoice.CRYSTAL ->
+                        0.66 * sin(phase) +
+                            0.24 * sin(phase * 2.0) * exp(-1.5 * progress) +
+                            0.10 * sin(phase * 3.01) * exp(-3.5 * progress)
+                    ToneVoice.MARIMBA ->
+                        0.84 * sin(phase) +
+                            0.16 * sin(phase * 3.98) * exp(-6.0 * progress)
+                    ToneVoice.PLUCK ->
+                        0.56 * sin(phase) +
+                            0.26 * sin(phase * 2.0) * exp(-1.8 * progress) +
+                            0.13 * sin(phase * 3.0) * exp(-3.2 * progress) +
+                            0.05 * sin(phase * 4.0) * exp(-5.0 * progress)
+                    ToneVoice.HORN ->
+                        0.50 * sin(phase) +
+                            0.30 * sin(phase * 2.0) +
+                            0.14 * sin(phase * 3.0) +
+                            0.06 * sin(phase * 4.0)
+                    ToneVoice.SWEEP, ToneVoice.POP ->
+                        0.92 * sin(phase) +
+                            0.08 * sin(phase * 2.0)
+                }
                 mix[idx] += wave * env * note.gain
             }
         }
 
+        val maxPeak = mix.maxOfOrNull { abs(it) } ?: 1.0
+        val scale = if (maxPeak > 0.92) 0.92 / maxPeak else 1.0
         val pcm = ShortArray(totalSamples) { i ->
-            (mix[i].coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+            ((mix[i] * scale).coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
         }
+
+        if (playbackCounter.get() != token) return
 
         val bufferSizeBytes = pcm.size * 2
         val audioTrack = AudioTrack.Builder()
@@ -364,11 +526,16 @@ object RideSoundManager {
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
 
+        activeAudioTrack = audioTrack
         try {
             audioTrack.write(pcm, 0, pcm.size)
             audioTrack.play()
-            Thread.sleep(totalMs.toLong() + 120L)
+            val endTime = System.currentTimeMillis() + totalMs.toLong() + 120L
+            while (System.currentTimeMillis() < endTime && playbackCounter.get() == token) {
+                Thread.sleep(30L)
+            }
         } finally {
+            if (activeAudioTrack === audioTrack) activeAudioTrack = null
             runCatching {
                 audioTrack.stop()
                 audioTrack.release()
@@ -385,10 +552,23 @@ object RideSoundManager {
         }
     }
 
+    private enum class ToneVoice {
+        WARM,
+        BELL,
+        CRYSTAL,
+        MARIMBA,
+        PLUCK,
+        HORN,
+        SWEEP,
+        POP
+    }
+
     private data class ToneNote(
         val freqHz: Double,
         val durationMs: Int,
         val startMs: Int,
-        val gain: Double
+        val gain: Double,
+        val endFreqHz: Double? = null,
+        val voice: ToneVoice = ToneVoice.WARM
     )
 }

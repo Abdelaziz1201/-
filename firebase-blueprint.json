@@ -73,6 +73,8 @@
         "assignedDriverName": { "type": "string" },
         "assignedTaxiNumber": { "type": "string" },
         "agreedFareDh": { "type": "integer" },
+        "driverLat": { "type": "number" },
+        "driverLng": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -174,6 +176,40 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["rideId", "passengerId", "driverId", "senderId", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Admin-managed remote app version metadata and update prompt configuration.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "title": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "updateUrl": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestVersionCode", "latestVersionName", "title", "releaseNotes", "forceUpdate", "updatedBy", "updatedAt"]
+    },
+    "AdminBroadcast": {
+      "title": "AdminBroadcast",
+      "description": "Admin-sent live announcement or update notice pushed to users in real time.",
+      "type": "object",
+      "properties": {
+        "broadcastId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "targetAudience": { "type": "string", "enum": ["ALL", "DRIVERS", "PASSENGERS"] },
+        "broadcastType": { "type": "string", "enum": ["UPDATE", "INFO", "URGENT"] },
+        "actionUrl": { "type": "string" },
+        "actionLabel": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["broadcastId", "title", "message", "targetAudience", "broadcastType", "active", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -212,6 +248,14 @@
     "/rideRequests/{rideId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Participant-only immutable real-time chat messages during an active ride."
+    },
+    "/appConfig/appRelease": {
+      "schema": { "$ref": "#/entities/AppReleaseConfig" },
+      "description": "Admin-only writable remote app version update prompt config readable by signed-in users."
+    },
+    "/appConfig/broadcast": {
+      "schema": { "$ref": "#/entities/AdminBroadcast" },
+      "description": "Admin-only writable real-time broadcast announcement readable by signed-in users."
     }
   }
 }

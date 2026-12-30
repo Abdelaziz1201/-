@@ -275,11 +275,19 @@ fun RadarScreen(
                 (onlineDriversState as? UiState.Success)?.data
                     ?.firstOrNull { it.driverId == passengerActiveRide.assignedDriverId }
             } else null
-            val trackedDriverPoint = trackedDriver?.let { d ->
-                if (d.lat != null && d.lng != null) GeoPoint(d.lat, d.lng) else null
-            }
-            val trackedDriverLabel = trackedDriver?.let { d ->
-                "السائق ${d.displayName.ifBlank { passengerActiveRide?.assignedDriverName.orEmpty().ifBlank { "طاكسي" } }}"
+            val trackedDriverPoint = if (role == UserRole.PASSENGER && passengerActiveRide != null) {
+                when {
+                    passengerActiveRide.driverLat != null && passengerActiveRide.driverLng != null ->
+                        GeoPoint(passengerActiveRide.driverLat, passengerActiveRide.driverLng)
+                    trackedDriver?.lat != null && trackedDriver.lng != null ->
+                        GeoPoint(trackedDriver.lat, trackedDriver.lng)
+                    else -> null
+                }
+            } else null
+            val trackedDriverLabel = passengerActiveRide?.assignedTaxiNumber?.ifBlank {
+                trackedDriver?.taxiNumber.orEmpty()
+            }?.ifBlank {
+                passengerActiveRide.assignedDriverName.ifBlank { "طاكسي" }
             }
 
             NadorGoogleMap(
@@ -289,6 +297,7 @@ fun RadarScreen(
                 onlineDrivers = filteredDrivers,
                 showDriversMode = role == UserRole.PASSENGER && passengerActiveRide == null,
                 focusedRoute = focusedRoute,
+                activeRideStatus = passengerActiveRide?.let { RideStatus.safeValueOf(it.status) },
                 userLocation = userLocation,
                 trackedDriverLocation = trackedDriverPoint,
                 trackedDriverLabel = trackedDriverLabel,
@@ -296,7 +305,7 @@ fun RadarScreen(
                 onLocationError = onLocationMessage,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(275.dp)
             )
         }
 
