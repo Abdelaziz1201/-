@@ -60,7 +60,11 @@ import com.example.data.PrivateUserInfo
 import com.example.data.TaxiType
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
+import com.example.i18n.tr
 import com.example.ui.components.AppUpdateStatusCard
+import com.example.ui.components.LanguageSettingsCard
 import com.example.ui.components.SoundSettingsCard
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -155,14 +159,15 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
+                        val lang = LocalAppLanguage.current
                         Text(
-                            text = displayName.ifBlank { "سائق طاكسي الناظور" },
+                            text = displayName.ifBlank { tr("سائق طاكسي الناظور", "Chauffeur Taxi Nador", "Taxi Nador Driver") },
                             style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "${role.labelAr} • ${taxiType.labelAr}",
+                            text = "${role.localizedLabel(lang)} • ${taxiType.localizedLabel(lang)}",
                             style = MaterialTheme.typography.labelLarge,
                             color = Color(0xFFFFD1D6)
                         )
@@ -174,14 +179,22 @@ fun ProfileScreen(
                             )
                         }
                         Text(
-                            text = if (isEmailVerified) "✓ حساب Google موثّق" else "مسجّل بحساب Google",
+                            text = if (isEmailVerified) {
+                                tr("✓ حساب Google موثّق", "✓ Compte Google vérifié", "✓ Verified Google account")
+                            } else {
+                                tr("مسجّل بحساب Google", "Connecté avec Google", "Signed in with Google")
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = brand.emeraldOnline,
                             fontWeight = FontWeight.Bold
                         )
                         if (role == UserRole.DRIVER && driverApprovalStatus != null) {
                             Text(
-                                text = "حالة اعتماد السائق: ${driverApprovalStatus.labelAr}",
+                                text = tr(
+                                    "حالة اعتماد السائق: ${driverApprovalStatus.localizedLabel(lang)}",
+                                    "Statut chauffeur : ${driverApprovalStatus.localizedLabel(lang)}",
+                                    "Driver status: ${driverApprovalStatus.localizedLabel(lang)}"
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when (driverApprovalStatus) {
                                     com.example.data.DriverApprovalStatus.APPROVED -> brand.emeraldOnline
@@ -196,6 +209,11 @@ fun ProfileScreen(
             }
         }
 
+        // Language Switcher Card (Arabic / French / English)
+        item {
+            LanguageSettingsCard()
+        }
+
         // Role Switcher
         item {
             Surface(
@@ -208,7 +226,10 @@ fun ProfileScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("نوع الحساب النشط", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tr("نوع الحساب النشط", "Type de compte actif", "Active account mode"),
+                        style = MaterialTheme.typography.titleMedium
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         UserRole.entries.forEach { option ->
                             val selected = role == option
@@ -231,7 +252,11 @@ fun ProfileScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = if (option == UserRole.DRIVER) "وضع السائق" else "وضع الراكب",
+                                        text = if (option == UserRole.DRIVER) {
+                                            tr("وضع السائق", "Mode Chauffeur", "Driver mode")
+                                        } else {
+                                            tr("وضع الراكب", "Mode Passager", "Passenger mode")
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) brand.onLimeVolt else MaterialTheme.colorScheme.onSurface
                                     )
@@ -270,12 +295,15 @@ fun ProfileScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("معلومات السائق والمركبة", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tr("معلومات السائق والمركبة", "Informations chauffeur et véhicule", "Driver & vehicle info"),
+                        style = MaterialTheme.typography.titleMedium
+                    )
 
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { if (it.length <= 60) displayName = it },
-                        label = { Text("الاسم الكامل") },
+                        label = { Text(tr("الاسم الكامل", "Nom complet", "Full name")) },
                         leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -285,7 +313,15 @@ fun ProfileScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { if (it.length <= 24) phone = it },
-                        label = { Text("رقم الهاتف (محفوظ بسرية تامة)") },
+                        label = {
+                            Text(
+                                tr(
+                                    "رقم الهاتف (محفوظ بسرية تامة)",
+                                    "Téléphone (strictement privé)",
+                                    "Phone number (strictly private)"
+                                )
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -412,7 +448,7 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("حفظ التغييرات", fontWeight = FontWeight.Bold)
+                        Text(tr("حفظ التغييرات", "Enregistrer", "Save changes"), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -436,7 +472,7 @@ fun ProfileScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.sign_out),
+                    text = tr("تسجيل الخروج", "Se déconnecter", "Sign out"),
                     color = MaterialTheme.colorScheme.error,
                     fontWeight = FontWeight.Bold
                 )

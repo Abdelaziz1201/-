@@ -63,6 +63,7 @@ import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.i18n.tr
 import com.example.data.TaxiType
 import com.example.location.GeoPoint
 import com.example.location.LocationHelper
@@ -319,26 +320,42 @@ fun NadorOsmMap(
 
     val isGpsTracking = hasLocationPermission && isGpsEnabled
     val gpsStatusLabel = when {
-        !hasLocationPermission -> "فعّل GPS"
-        !isGpsEnabled -> "GPS متوقف"
+        !hasLocationPermission -> tr("فعّل GPS", "Activer GPS", "Enable GPS")
+        !isGpsEnabled -> tr("GPS متوقف", "GPS coupé", "GPS off")
         userLocation != null -> {
             val acc = userLocation.accuracyMeters?.toInt()
-            if (acc != null && acc > 0) "GPS مباشر (±${acc}م)" else "GPS مباشر"
+            if (acc != null && acc > 0) {
+                tr("GPS مباشر (±${acc}م)", "GPS direct (±${acc}m)", "Live GPS (±${acc}m)")
+            } else {
+                tr("GPS مباشر", "GPS direct", "Live GPS")
+            }
         }
-        else -> "جارٍ تحديد GPS..."
+        else -> tr("جارٍ تحديد GPS...", "Recherche GPS...", "Finding GPS...")
     }
 
     // Live ETA/Distance badge text during an active ride
     val activeRoute = primaryRoadRoute ?: tripRoadRoute
     val etaBannerText = when {
-        activeRideStatus == RideStatus.IN_PROGRESS && activeRoute != null ->
-            "الوجهة: ${activeRoute.distanceKm} كم • ~${activeRoute.durationMinutes} د"
-        activeRideStatus == RideStatus.ARRIVED ->
-            "وصل السائق إلى نقطة الانطلاق!"
-        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE) && primaryRoadRoute != null ->
-            "السائق يبعد ${primaryRoadRoute!!.distanceKm} كم • ~${primaryRoadRoute!!.durationMinutes} د"
-        focusedRoute != null && tripRoadRoute != null ->
-            "المسافة: ${tripRoadRoute!!.distanceKm} كم • ~${tripRoadRoute!!.durationMinutes} د"
+        activeRideStatus == RideStatus.IN_PROGRESS && activeRoute != null -> tr(
+            "الوجهة: ${activeRoute.distanceKm} كم • ~${activeRoute.durationMinutes} د",
+            "Destination : ${activeRoute.distanceKm} km • ~${activeRoute.durationMinutes} min",
+            "Destination: ${activeRoute.distanceKm} km • ~${activeRoute.durationMinutes} min"
+        )
+        activeRideStatus == RideStatus.ARRIVED -> tr(
+            "وصل السائق إلى نقطة الانطلاق!",
+            "Le chauffeur est arrivé !",
+            "Driver has arrived at pickup!"
+        )
+        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE) && primaryRoadRoute != null -> tr(
+            "السائق يبعد ${primaryRoadRoute!!.distanceKm} كم • ~${primaryRoadRoute!!.durationMinutes} د",
+            "Chauffeur à ${primaryRoadRoute!!.distanceKm} km • ~${primaryRoadRoute!!.durationMinutes} min",
+            "Driver ${primaryRoadRoute!!.distanceKm} km away • ~${primaryRoadRoute!!.durationMinutes} min"
+        )
+        focusedRoute != null && tripRoadRoute != null -> tr(
+            "المسافة: ${tripRoadRoute!!.distanceKm} كم • ~${tripRoadRoute!!.durationMinutes} د",
+            "Distance : ${tripRoadRoute!!.distanceKm} km • ~${tripRoadRoute!!.durationMinutes} min",
+            "Distance: ${tripRoadRoute!!.distanceKm} km • ~${tripRoadRoute!!.durationMinutes} min"
+        )
         else -> null
     }
 

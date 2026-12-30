@@ -67,6 +67,7 @@ import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
 import com.example.data.TaxiType
 import com.example.data.UiState
+import com.example.i18n.tr
 import com.example.media.DriverDocImageHelper
 import com.example.ui.components.AdminUpdateCenter
 import com.example.ui.components.TaxiTypeBadge
@@ -159,12 +160,16 @@ fun AdminApprovalScreen(
                     )
                     Column {
                         Text(
-                            text = "لوحة الإدارة — طاكسي الناظور",
+                            text = tr("لوحة الإدارة — طاكسي الناظور", "Panneau Admin — Taxi Nador", "Admin Panel — Taxi Nador"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "اعتماد السائقين ($pendingCount بالانتظار) • إرسال التحديثات والإشعارات الفورية",
+                            text = tr(
+                                "اعتماد السائقين ($pendingCount بالانتظار) • إرسال التحديثات والإشعارات الفورية",
+                                "Chauffeurs en attente : $pendingCount • Mises à jour en direct",
+                                "Pending drivers: $pendingCount • Live updates & broadcasts"
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -206,7 +211,11 @@ fun AdminApprovalScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = option.labelAr,
+                                text = if (option == AdminSection.DRIVERS) {
+                                    tr("اعتماد السائقين", "Chauffeurs", "Drivers")
+                                } else {
+                                    tr("إرسال التحديثات", "Mises à jour", "Send updates")
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface

@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Taxi Nador</string>
+    <string name="tagline">Your smart platform for taxi drivers and passengers in Nador</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="auth_subtitle">Direct fare negotiation, instant ride requests across Nador, and daily earnings tracking.</string>
+    <string name="nav_radar">Rides</string>
+    <string name="nav_active">My Ride</string>
+    <string name="nav_earnings">Earnings</string>
+    <string name="nav_profile">Profile</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
+    <string name="filter_all">All</string>
+    <string name="taxi_petit">Petit Taxi</string>
+    <string name="taxi_grand">Grand Taxi</string>
+    <string name="currency_dh">DH</string>
+    <string name="error_generic">An unexpected error occurred. Please try again.</string>
+    <string name="sign_out">Sign out</string>
+    <string name="cd_app_logo">Taxi Nador logo</string>
+    <string name="cd_hero_banner">View of Nador Corniche and Marchica lagoon</string>
+    <string name="cd_driver_avatar">Driver photo</string>
+    <string name="cd_empty_rides">No rides available yet</string>
+</resources>

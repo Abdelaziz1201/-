@@ -68,6 +68,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.RideSoundEvent
 import com.example.audio.RideSoundManager
 import com.example.audio.SoundPreset
+import com.example.i18n.AppLanguage
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
+import com.example.i18n.tr
 import com.example.ui.theme.TaxiNadorThemeExtras
 
 @Composable
@@ -151,12 +155,16 @@ fun SoundSettingsCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "الأصوات والتنبيهات",
+                        text = tr("الأصوات والتنبيهات", "Sons et alertes", "Sounds & alerts"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "تخصيص أصوات القبول والوصول والإنطلاق والرسائل",
+                        text = tr(
+                            "تخصيص أصوات القبول والوصول والإنطلاق والرسائل",
+                            "Personnalisez les sons des courses et des messages",
+                            "Customize ride status and chat alert sounds"
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -213,8 +221,13 @@ fun SoundSettingsCard(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
+                    val lang = LocalAppLanguage.current
                     Text(
-                        text = "تغيير ${activeEvent.labelAr}",
+                        text = lang.tr(
+                            "تغيير ${activeEvent.labelAr}",
+                            "Modifier : ${activeEvent.localizedLabel(lang)}",
+                            "Change ${activeEvent.localizedLabel(lang)}"
+                        ),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -278,7 +291,7 @@ fun SoundSettingsCard(
                                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                                             ) {
                                                 Text(
-                                                    text = "جديد",
+                                                    text = tr("جديد", "Nouveau", "New"),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.primary,
                                                     fontWeight = FontWeight.Bold,
@@ -358,7 +371,11 @@ fun SoundSettingsCard(
                     Spacer(Modifier.height(2.dp))
 
                     Text(
-                        text = "أو اختر صوتاً من هاتفك:",
+                        text = tr(
+                            "أو اختر صوتاً من هاتفك:",
+                            "Ou choisissez un son sur votre téléphone :",
+                            "Or pick a sound from your device:"
+                        ),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -385,7 +402,7 @@ fun SoundSettingsCard(
                     ) {
                         Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("من نغمات إشعارات الهاتف")
+                        Text(tr("من نغمات إشعارات الهاتف", "Sonneries du téléphone", "From device notifications"))
                     }
 
                     OutlinedButton(
@@ -399,13 +416,13 @@ fun SoundSettingsCard(
                     ) {
                         Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("اختيار ملف صوتي (MP3 / WAV)")
+                        Text(tr("اختيار ملف صوتي (MP3 / WAV)", "Choisir un fichier audio (MP3 / WAV)", "Pick audio file (MP3 / WAV)"))
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { editingEvent = null }) {
-                    Text("تم", fontWeight = FontWeight.Bold)
+                    Text(tr("تم", "OK", "Done"), fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -444,8 +461,9 @@ private fun SoundEventRow(
             )
         }
         Column(modifier = Modifier.weight(1f)) {
+            val lang = LocalAppLanguage.current
             Text(
-                text = event.labelAr,
+                text = event.localizedLabel(lang),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -462,7 +480,7 @@ private fun SoundEventRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.VolumeUp,
-                    contentDescription = "تجربة ${event.labelAr}",
+                    contentDescription = tr("تجربة", "Tester", "Preview"),
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
@@ -480,7 +498,7 @@ private fun SoundEventRow(
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(4.dp))
-            Text("تغيير", style = MaterialTheme.typography.labelLarge)
+            Text(tr("تغيير", "Changer", "Change"), style = MaterialTheme.typography.labelLarge)
         }
     }
 }

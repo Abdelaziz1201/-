@@ -61,6 +61,9 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.tr
+import com.example.ui.components.LanguageSwitcherPill
 import com.example.ui.theme.TaxiNadorThemeExtras
 
 @Composable
@@ -135,6 +138,11 @@ fun AuthScreen(
                             )
                         )
                 )
+                LanguageSwitcherPill(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                )
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -146,26 +154,30 @@ fun AuthScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(Color(0xFF0A0A12))
                             .border(2.dp, brand.limeVolt, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_taxi_icon),
-                            contentDescription = stringResource(R.string.cd_app_logo),
-                            contentScale = ContentScale.Fit,
+                            contentDescription = tr("شعار طاكسي الناظور", "Logo Taxi Nador", "Taxi Nador logo"),
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                     Column {
                         Text(
-                            text = stringResource(R.string.app_name),
+                            text = tr("طاكسي الناظور", "Taxi Nador", "Taxi Nador"),
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "طاكسي صغير وكبير • إقليم الناظور",
+                            text = tr(
+                                "طاكسي صغير وكبير • إقليم الناظور",
+                                "Petit & Grand Taxi • Province de Nador",
+                                "Petit & Grand Taxi • Nador Province"
+                            ),
                             style = MaterialTheme.typography.labelMedium,
                             color = brand.limeVolt
                         )
@@ -179,13 +191,21 @@ fun AuthScreen(
                 modifier = Modifier.padding(horizontal = 8.dp)
             ) {
                 Text(
-                    text = "اتفق على الثمن مباشرة مع الراكب",
+                    text = tr(
+                        "اتفق على الثمن مباشرة مع الراكب",
+                        "Négociez le tarif directement",
+                        "Agree on the fare directly"
+                    ),
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = stringResource(R.string.auth_subtitle),
+                    text = tr(
+                        "تفاوض مباشر على الثمن، طلبات فورية في كافة أحياء الناظور والنواحي، ومتابعة يومية للمداخيل.",
+                        "Négociation directe du tarif, demandes instantanées dans tout Nador et suivi quotidien des revenus.",
+                        "Direct fare negotiation, instant ride requests across Nador, and daily earnings tracking."
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -199,18 +219,42 @@ fun AuthScreen(
             ) {
                 AuthFeatureRow(
                     icon = Icons.Rounded.CheckCircle,
-                    title = "تفاوض حر ومباشر على السعر",
-                    subtitle = "اقبل السعر المقترح أو اقترح تعريفة عادلة بالدرهم المغربي."
+                    title = tr(
+                        "تفاوض حر ومباشر على السعر",
+                        "Négociation libre du prix",
+                        "Direct, flexible fare bidding"
+                    ),
+                    subtitle = tr(
+                        "اقبل السعر المقترح أو اقترح تعريفة عادلة بالدرهم المغربي.",
+                        "Acceptez l'offre ou proposez un tarif juste en dirhams (DH).",
+                        "Accept the offered fare or propose a fair price in Moroccan Dirhams (DH)."
+                    )
                 )
                 AuthFeatureRow(
                     icon = Icons.Rounded.Speed,
-                    title = "تغطية شاملة لمدينة الناظور والنواحي",
-                    subtitle = "الكورنيش، أولاد ميمون، حي المطار، بني أنصار، سلوان، أزغنغان ومطار العروي."
+                    title = tr(
+                        "تغطية شاملة لمدينة الناظور والنواحي",
+                        "Couverture complète de Nador et environs",
+                        "Full coverage across Nador & nearby areas"
+                    ),
+                    subtitle = tr(
+                        "الكورنيش، أولاد ميمون، حي المطار، بني أنصار، سلوان، أزغنغان ومطار العروي.",
+                        "Corniche, Ouled Mimoun, Al Matar, Béni Ansar, Selouane, Zeghanghane et Aéroport Al Aroui.",
+                        "Corniche, Ouled Mimoun, Al Matar, Beni Ansar, Selouane, Zeghanghane & Al Aroui Airport."
+                    )
                 )
                 AuthFeatureRow(
                     icon = Icons.Rounded.TrendingUp,
-                    title = "متابعة المداخيل اليومية والأسبوعية",
-                    subtitle = "سجّل رحلات التطبيق ورحلات الشارع في دفتر حسابات واحد."
+                    title = tr(
+                        "متابعة المداخيل اليومية والأسبوعية",
+                        "Suivi quotidien et hebdomadaire des revenus",
+                        "Daily & weekly earnings tracking"
+                    ),
+                    subtitle = tr(
+                        "سجّل رحلات التطبيق ورحلات الشارع في دفتر حسابات واحد.",
+                        "Enregistrez vos courses de l'app et de la rue au même endroit.",
+                        "Log both app rides and street hails in one ledger."
+                    )
                 )
             }
 
@@ -231,6 +275,7 @@ fun AuthScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            val currentLang = LocalAppLanguage.current
             Button(
                 onClick = {
                     isLoading = true
@@ -249,7 +294,11 @@ fun AuthScreen(
                         scope = scope,
                         onAuthCancelled = {
                             isLoading = false
-                            errorMessage = "تم إلغاء تسجيل الدخول بحساب Google. اختر حساب Google للمتابعة أو تحقق من تسجيل بصمة التطبيق."
+                            errorMessage = currentLang.tr(
+                                "تم إلغاء تسجيل الدخول بحساب Google. اختر حساب Google للمتابعة أو تحقق من تسجيل بصمة التطبيق.",
+                                "Connexion Google annulée. Choisissez un compte Google pour continuer.",
+                                "Google sign-in was cancelled. Select a Google account to continue."
+                            )
                         }
                     )
                 },
@@ -278,7 +327,7 @@ fun AuthScreen(
                     )
                     Spacer(Modifier.size(10.dp))
                     Text(
-                        text = stringResource(R.string.sign_in_google),
+                        text = tr("تسجيل الدخول بحساب Google", "Continuer avec Google", "Continue with Google"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -286,7 +335,11 @@ fun AuthScreen(
             }
 
             Text(
-                text = "دخول آمن ومرتبط بحسابك لحفظ رحلاتك ومداخيلك",
+                text = tr(
+                    "دخول آمن ومرتبط بحسابك لحفظ رحلاتك ومداخيلك",
+                    "Connexion sécurisée pour sauvegarder vos courses et revenus",
+                    "Secure sign-in to keep your rides and earnings synced"
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

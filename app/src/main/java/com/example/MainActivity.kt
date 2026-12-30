@@ -84,6 +84,13 @@ import com.example.ui.screens.EarningsScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RadarScreen
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.example.i18n.AppLanguageManager
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
+import com.example.i18n.tr
 import com.example.ui.theme.TaxiNadorTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -93,10 +100,18 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLanguageManager.ensureLoaded(this)
         enableEdgeToEdge()
         setContent {
-            TaxiNadorTheme {
-                TaxiNadorAppRoot()
+            val currentLang by AppLanguageManager.language.collectAsStateWithLifecycle()
+            val layoutDirection = if (currentLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            CompositionLocalProvider(
+                LocalAppLanguage provides currentLang,
+                LocalLayoutDirection provides layoutDirection
+            ) {
+                TaxiNadorTheme {
+                    TaxiNadorAppRoot()
+                }
             }
         }
     }
@@ -344,18 +359,20 @@ private fun AuthenticatedTaxiApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         windowInsets = WindowInsets.navigationBars
                     ) {
+                        val currentLang = LocalAppLanguage.current
                         visibleTabs.forEach { tab ->
                             val selected = selectedTab == tab
+                            val tabLabel = tab.localizedLabel(currentLang)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = {
                                     Icon(
                                         imageVector = tabIcon(tab, selected),
-                                        contentDescription = tab.labelAr
+                                        contentDescription = tabLabel
                                     )
                                 },
-                                label = { Text(tab.labelAr) },
+                                label = { Text(tabLabel) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -378,18 +395,20 @@ private fun AuthenticatedTaxiApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
                     ) {
+                        val currentLang = LocalAppLanguage.current
                         visibleTabs.forEach { tab ->
                             val selected = selectedTab == tab
+                            val tabLabel = tab.localizedLabel(currentLang)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = {
                                     Icon(
                                         imageVector = tabIcon(tab, selected),
-                                        contentDescription = tab.labelAr
+                                        contentDescription = tabLabel
                                     )
                                 },
-                                label = { Text(tab.labelAr) }
+                                label = { Text(tabLabel) }
                             )
                         }
                     }
@@ -521,7 +540,13 @@ private fun AuthenticatedTaxiApp(
                                     if (isNewerReleaseAvailable(appRelease)) {
                                         forceShowReleaseDialog = true
                                     } else {
-                                        viewModel.showMessage("لديك أحدث إصدار متوفر حالياً ✓")
+                                        viewModel.showMessage(
+                                            AppLanguageManager.language.value.tr(
+                                                "لديك أحدث إصدار متوفر حالياً ✓",
+                                                "Vous avez déjà la dernière version ✓",
+                                                "You already have the latest version ✓"
+                                            )
+                                        )
                                     }
                                 },
                                 onOpenBroadcast = { forceShowBroadcastDialog = true },

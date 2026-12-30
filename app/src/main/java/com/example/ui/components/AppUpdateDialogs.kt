@@ -52,6 +52,9 @@ import com.example.data.AppReleaseConfig
 import com.example.data.BroadcastAudience
 import com.example.data.BroadcastType
 import com.example.data.UserRole
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
+import com.example.i18n.tr
 import com.example.ui.theme.TaxiNadorThemeExtras
 
 object AppUpdatePrefs {
@@ -159,7 +162,11 @@ fun AppReleaseUpdateDialog(
                     color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
-                        text = "الإصدار ${BuildConfig.VERSION_NAME} ← ${release.latestVersionName}",
+                        text = tr(
+                            "الإصدار ${BuildConfig.VERSION_NAME} ← ${release.latestVersionName}",
+                            "Version ${BuildConfig.VERSION_NAME} → ${release.latestVersionName}",
+                            "Version ${BuildConfig.VERSION_NAME} → ${release.latestVersionName}"
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
@@ -193,7 +200,11 @@ fun AppReleaseUpdateDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "هذا التحديث ضروري لمواصلة استخدام التطبيق بأفضل شكل.",
+                                text = tr(
+                                    "هذا التحديث ضروري لمواصلة استخدام التطبيق بأفضل شكل.",
+                                    "Cette mise à jour est requise pour continuer à utiliser l'application.",
+                                    "This update is required to continue using the app."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontWeight = FontWeight.SemiBold
@@ -202,7 +213,7 @@ fun AppReleaseUpdateDialog(
                     }
                 }
                 Text(
-                    text = "الجديد في هذا التحديث:",
+                    text = tr("الجديد في هذا التحديث:", "Nouveautés :", "What's new:"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -238,7 +249,7 @@ fun AppReleaseUpdateDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("تحديث الآن", fontWeight = FontWeight.Bold)
+                    Text(tr("تحديث الآن", "Mettre à jour", "Update now"), fontWeight = FontWeight.Bold)
                 }
             } else {
                 Button(
@@ -247,7 +258,7 @@ fun AppReleaseUpdateDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Text("حسناً", fontWeight = FontWeight.Bold)
+                    Text(tr("حسناً", "OK", "OK"), fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -259,7 +270,7 @@ fun AppReleaseUpdateDialog(
                         .height(48.dp)
                         .testTag("update_later_button")
                 ) {
-                    Text("لاحقاً")
+                    Text(tr("لاحقاً", "Plus tard", "Later"))
                 }
             }
         }
@@ -312,8 +323,13 @@ fun AdminBroadcastDialog(
                     shape = RoundedCornerShape(999.dp),
                     color = accent.copy(alpha = 0.14f)
                 ) {
+                    val lang = LocalAppLanguage.current
                     Text(
-                        text = "${type.labelAr} • من إدارة طاكسي الناظور",
+                        text = lang.tr(
+                            "${type.labelAr} • من إدارة طاكسي الناظور",
+                            "${type.localizedLabel(lang)} • Administration Taxi Nador",
+                            "${type.localizedLabel(lang)} • Taxi Nador Admin"
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = accent,
                         fontWeight = FontWeight.Bold,
@@ -356,7 +372,7 @@ fun AdminBroadcastDialog(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = broadcast.actionLabel.ifBlank { "فتح الرابط" },
+                        text = broadcast.actionLabel.ifBlank { tr("فتح الرابط", "Ouvrir le lien", "Open link") },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -368,7 +384,7 @@ fun AdminBroadcastDialog(
                         .height(48.dp)
                         .testTag("broadcast_ok_button")
                 ) {
-                    Text("حسناً", fontWeight = FontWeight.Bold)
+                    Text(tr("حسناً", "OK", "OK"), fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -380,7 +396,7 @@ fun AdminBroadcastDialog(
                         .height(48.dp)
                         .testTag("broadcast_dismiss_button")
                 ) {
-                    Text("إغلاق")
+                    Text(tr("إغلاق", "Fermer", "Close"))
                 }
             }
         }
@@ -433,15 +449,23 @@ fun AppUpdateStatusCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "إصدار التطبيق والتحديثات",
+                        text = tr("إصدار التطبيق والتحديثات", "Version et mises à jour", "App version & updates"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = if (hasUpdate && appRelease != null) {
-                            "يتوفر إصدار جديد ${appRelease.latestVersionName} (الحالي: ${BuildConfig.VERSION_NAME})"
+                            tr(
+                                "يتوفر إصدار جديد ${appRelease.latestVersionName} (الحالي: ${BuildConfig.VERSION_NAME})",
+                                "Nouvelle version ${appRelease.latestVersionName} disponible (actuelle : ${BuildConfig.VERSION_NAME})",
+                                "New version ${appRelease.latestVersionName} available (current: ${BuildConfig.VERSION_NAME})"
+                            )
                         } else {
-                            "الإصدار الحالي: ${BuildConfig.VERSION_NAME} • محدّث ✓"
+                            tr(
+                                "الإصدار الحالي: ${BuildConfig.VERSION_NAME} • محدّث ✓",
+                                "Version actuelle : ${BuildConfig.VERSION_NAME} • À jour ✓",
+                                "Current version: ${BuildConfig.VERSION_NAME} • Up to date ✓"
+                            )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -464,7 +488,11 @@ fun AppUpdateStatusCard(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (hasUpdate) "عرض التحديث" else "فحص التحديثات",
+                        text = if (hasUpdate) {
+                            tr("عرض التحديث", "Voir la mise à jour", "View update")
+                        } else {
+                            tr("فحص التحديثات", "Vérifier", "Check updates")
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -479,7 +507,7 @@ fun AppUpdateStatusCard(
                     ) {
                         Icon(Icons.Rounded.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("إشعار الإدارة", fontWeight = FontWeight.Bold)
+                        Text(tr("إشعار الإدارة", "Annonce admin", "Admin notice"), fontWeight = FontWeight.Bold)
                     }
                 }
             }
