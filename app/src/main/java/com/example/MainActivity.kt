@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,6 +56,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +87,7 @@ import com.example.ui.TaxiViewModel
 import com.example.ui.components.AdminBroadcastDialog
 import com.example.ui.components.AppReleaseUpdateDialog
 import com.example.ui.components.AppUpdatePrefs
+import com.example.ui.components.BrandSplashScreen
 import com.example.ui.components.RideRatingDialog
 import com.example.ui.components.SosAlertBanner
 import com.example.ui.components.appliesToRole
@@ -113,6 +117,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val pendingSosAlertId = androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -184,6 +189,14 @@ private fun TaxiNadorAppRoot(
     val credentialManager = remember { CredentialManager.create(context) }
     var emailVerifiedTick by remember { mutableStateOf(0) }
     var pendingPhoneForOnboarding by remember { mutableStateOf("") }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        if (showSplash) {
+            delay(3000L)
+            showSplash = false
+        }
+    }
 
     LaunchedEffect(user?.uid, user?.isAnonymous) {
         if (user == null || user.isAnonymous) {
@@ -191,7 +204,14 @@ private fun TaxiNadorAppRoot(
         }
     }
 
-    if (user == null || user.isAnonymous) {
+    Crossfade(
+        targetState = showSplash,
+        animationSpec = tween(durationMillis = 350),
+        label = "startup_splash_crossfade"
+    ) { isSplashVisible ->
+        if (isSplashVisible) {
+            BrandSplashScreen()
+        } else if (user == null || user.isAnonymous) {
         AuthScreen(onAuthSuccess = { prefilledPhone ->
             if (prefilledPhone.isNotBlank()) {
                 pendingPhoneForOnboarding = prefilledPhone
@@ -224,6 +244,7 @@ private fun TaxiNadorAppRoot(
                 onConsumedSosAlertId = onConsumedSosAlertId,
                 onClearPendingPhone = { pendingPhoneForOnboarding = "" }
             )
+        }
         }
     }
 }
