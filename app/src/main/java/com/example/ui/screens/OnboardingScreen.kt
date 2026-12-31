@@ -55,11 +55,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.rounded.Lock
 import com.example.R
 import com.example.data.DriverDocType
+import com.example.data.MoroccanPhoneHelper
 import com.example.data.NadorLocations
 import com.example.data.TaxiType
 import com.example.data.UserRole
 import com.example.i18n.tr
 import com.example.ui.components.DriverDocCaptureCard
+import com.example.ui.components.PrivacyPolicyTextButton
 import com.example.ui.theme.TaxiNadorThemeExtras
 
 @Composable
@@ -82,7 +84,10 @@ fun OnboardingScreen(
         cinFrontBase64: String?,
         cinBackBase64: String?,
         trustLicenseBase64: String?,
-        taxiPhotoBase64: String?
+        taxiPhotoBase64: String?,
+        agrementNumber: String,
+        trustLicenseExpiry: String,
+        insuranceExpiry: String
     ) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -97,9 +102,6 @@ fun OnboardingScreen(
     var preferredZone by remember { mutableStateOf(NadorLocations.operatingZones.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
 
-    var cinFrontBase64 by remember { mutableStateOf<String?>(null) }
-    var cinBackBase64 by remember { mutableStateOf<String?>(null) }
-    var trustLicenseBase64 by remember { mutableStateOf<String?>(null) }
     var taxiPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var localDocError by remember { mutableStateOf<String?>(null) }
 
@@ -107,9 +109,6 @@ fun OnboardingScreen(
         selectedTaxiType != null && (
             isAdminAccount || (
                 taxiNumber.trim().isNotEmpty() &&
-                    !cinFrontBase64.isNullOrBlank() &&
-                    !cinBackBase64.isNullOrBlank() &&
-                    !trustLicenseBase64.isNullOrBlank() &&
                     !taxiPhotoBase64.isNullOrBlank()
                 )
             )
@@ -163,27 +162,19 @@ fun OnboardingScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = when {
-                                initialPhoneNumber.isNotBlank() -> tr(
-                                    "تم تأكيد رقم هاتفك عبر SMS بنجاح",
-                                    "Numéro vérifié par SMS avec succès",
-                                    "Phone number verified via SMS"
-                                )
-                                isEmailVerified -> tr(
-                                    "تم التحقق من بريدك الإلكتروني بنجاح",
-                                    "Adresse e-mail vérifiée avec succès",
-                                    "Email address verified successfully"
-                                )
-                                else -> tr(
-                                    "تم تسجيل الدخول بنجاح",
-                                    "Connexion réussie",
-                                    "Signed in successfully"
-                                )
-                            },
+                            text = if (isEmailVerified) tr(
+                                "تم التحقق من بريدك الإلكتروني بنجاح",
+                                "Adresse e-mail vérifiée avec succès",
+                                "Email address verified successfully"
+                            ) else tr(
+                                "تم تسجيل الدخول بنجاح",
+                                "Connexion réussie",
+                                "Signed in successfully"
+                            ),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        val identitySubtitle = email.ifBlank { initialPhoneNumber }
+                        val identitySubtitle = email
                         if (identitySubtitle.isNotBlank()) {
                             Text(
                                 text = identitySubtitle,
@@ -265,20 +256,22 @@ fun OnboardingScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { if (it.length <= 24) phone = it },
-                        enabled = initialPhoneNumber.isBlank(),
                         label = {
                             Text(
-                                if (initialPhoneNumber.isNotBlank()) {
-                                    tr("رقم الهاتف (مؤكّد عبر SMS ✓)", "Téléphone (vérifié par SMS ✓)", "Phone (verified via SMS ✓)")
-                                } else {
-                                    tr("رقم الهاتف (خاص ومحمي - اختياري)", "Téléphone (privé - optionnel)", "Phone number (private - optional)")
-                                }
+                                tr(
+                                    "رقم الهاتف المغربي (06/07 - اختياري)",
+                                    "Téléphone marocain (06/07 - optionnel)",
+                                    "Moroccan phone (06/07 - optional)"
+                                )
                             )
                         },
+                        isError = phone.isNotBlank() && !MoroccanPhoneHelper.isValid(phone),
                         leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_phone_input")
                     )
 
                     AnimatedVisibility(visible = role == UserRole.DRIVER) {
@@ -351,7 +344,7 @@ fun OnboardingScreen(
                                 OutlinedTextField(
                                     value = taxiNumber,
                                     onValueChange = { if (it.length <= 20) taxiNumber = it },
-                                    label = { Text("رقم الطاكسي *") },
+                                    label = { Text(tr("رقم المأذونية *", "N° d'agrément *", "Permit No. *")) },
                                     placeholder = { Text("50 / 124") },
                                     isError = role == UserRole.DRIVER && !isAdminAccount && taxiNumber.trim().isEmpty(),
                                     singleLine = true,
@@ -401,48 +394,26 @@ fun OnboardingScreen(
                                     }
                                 }
                             }
+
                             if (!isAdminAccount) {
                                 Text(
-                                    text = "وثائق السائق المطلوبة لموافقة الإدارة",
+                                    text = tr(
+                                        "إثبات سيارة الأجرة المطلوب لموافقة الإدارة",
+                                        "Justificatif requis pour validation",
+                                        "Required taxi proof for approval"
+                                    ),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
                                     text = tr(
-                                        "لن يتم تفعيل حساب السائق تلقائياً. يرجى تصوير بطاقة التعريف (الأمام والخلف)، رخصة الثقة (الأمام)، وصورة واضحة لسيارة الأجرة مع رقمها.",
-                                        "Le compte chauffeur est vérifié par l'admin. Veuillez photographier la CIN (recto et verso), le permis de confiance (recto) et le taxi.",
-                                        "Driver accounts are verified by admin. Please photograph your ID (front & back), trust license (front), and your taxi."
+                                        "لن يتم تفعيل حساب السائق تلقائياً. يرجى إدخال رقم المأذونية وإرفاق صورة واضحة لسيارة الأجرة تُظهر رقم المأذونية لتراجعها الإدارة.",
+                                        "Le compte chauffeur est vérifié par l'admin. Saisissez votre numéro d'agrément et ajoutez une photo claire du taxi montrant ce numéro.",
+                                        "Driver accounts are verified by admin. Enter your permit number and attach a clear photo of your taxi showing the permit number."
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                DriverDocCaptureCard(
-                                    docType = DriverDocType.CIN_FRONT,
-                                    imageBase64 = cinFrontBase64,
-                                    onImageCaptured = {
-                                        cinFrontBase64 = it
-                                        localDocError = null
-                                    },
-                                    onError = { localDocError = it }
-                                )
-                                DriverDocCaptureCard(
-                                    docType = DriverDocType.CIN_BACK,
-                                    imageBase64 = cinBackBase64,
-                                    onImageCaptured = {
-                                        cinBackBase64 = it
-                                        localDocError = null
-                                    },
-                                    onError = { localDocError = it }
-                                )
-                                DriverDocCaptureCard(
-                                    docType = DriverDocType.TRUST_LICENSE,
-                                    imageBase64 = trustLicenseBase64,
-                                    onImageCaptured = {
-                                        trustLicenseBase64 = it
-                                        localDocError = null
-                                    },
-                                    onError = { localDocError = it }
                                 )
                                 DriverDocCaptureCard(
                                     docType = DriverDocType.TAXI_PHOTO,
@@ -485,10 +456,13 @@ fun OnboardingScreen(
                         taxiNumber,
                         vehicleModel,
                         preferredZone,
-                        cinFrontBase64,
-                        cinBackBase64,
-                        trustLicenseBase64,
-                        taxiPhotoBase64
+                        null,
+                        null,
+                        null,
+                        taxiPhotoBase64,
+                        "",
+                        "",
+                        ""
                     )
                 },
                 enabled = !isBusy && driverDocsComplete,
@@ -541,6 +515,11 @@ fun OnboardingScreen(
                     color = MaterialTheme.colorScheme.error
                 )
             }
+
+            PrivacyPolicyTextButton(
+                testTag = "onboarding_privacy_policy_button",
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
         }
     }
 }

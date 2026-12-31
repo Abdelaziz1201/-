@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -92,6 +93,7 @@ import com.example.data.RideStatus
 import com.example.data.TaxiType
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.ui.components.PrivacyPolicyCard
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.localizedLabel
 import com.example.i18n.tr
@@ -336,9 +338,9 @@ internal fun ProfileEditSubScreen(
                         }
                         Text(
                             text = if (isEmailVerified) {
-                                tr("✓ حساب Google موثّق", "✓ Compte Google vérifié", "✓ Verified Google account")
+                                tr("✓ بريد إلكتروني موثّق", "✓ E-mail vérifié", "✓ Verified email")
                             } else {
-                                tr("مسجّل بحساب Google", "Connecté avec Google", "Signed in with Google")
+                                tr("حساب مسجّل", "Compte enregistré", "Registered account")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = brand.emeraldOnline,
@@ -388,7 +390,7 @@ internal fun ProfileEditSubScreen(
 
                         val isPhoneValid = MoroccanPhoneHelper.isValid(phone)
                         val isPhoneConfirmedNow = privateInfo?.phoneConfirmed == true &&
-                            MoroccanPhoneHelper.normalize(privateInfo.phone) == MoroccanPhoneHelper.normalize(phone) &&
+                            MoroccanPhoneHelper.toE164(privateInfo.phone) == MoroccanPhoneHelper.toE164(phone) &&
                             phone.isNotBlank()
 
                         OutlinedTextField(
@@ -439,9 +441,9 @@ internal fun ProfileEditSubScreen(
                                         "Invalid format (e.g., 0612345678)"
                                     )
                                     else -> tr(
-                                        "أكّد رقمك لتسهيل التواصل المباشر عند قبول الرحلة",
-                                        "Confirmez votre numéro pour faciliter la prise en charge",
-                                        "Confirm your number to enable direct driver calls"
+                                        "اضغط حفظ أو تأكيد لتفعيل الاتصال المباشر أثناء الرحلة",
+                                        "Enregistrez ou confirmez pour activer l'appel direct en course",
+                                        "Save or confirm to enable direct calls during rides"
                                     )
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -514,7 +516,9 @@ internal fun ProfileEditSubScreen(
                                         val selected = taxiType == type
                                         Surface(
                                             onClick = { taxiType = type },
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp),
                                             shape = RoundedCornerShape(14.dp),
                                             color = if (selected) {
                                                 if (type == TaxiType.PETIT) brand.petitRedContainer else brand.grandTealContainer
@@ -541,25 +545,15 @@ internal fun ProfileEditSubScreen(
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = taxiNumber,
-                                    onValueChange = { if (it.length <= 20) taxiNumber = it },
-                                    label = { Text(tr("رقم الطاكسي", "N° Taxi", "Taxi #")) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                OutlinedTextField(
-                                    value = licenseNumber,
-                                    onValueChange = { if (it.length <= 30) licenseNumber = it },
-                                    label = { Text(tr("رقم المأذونية", "Agrément", "License")) },
-                                    leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1.3f),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                            }
+                            OutlinedTextField(
+                                value = taxiNumber,
+                                onValueChange = { if (it.length <= 20) taxiNumber = it },
+                                label = { Text(tr("رقم المأذونية", "N° d'agrément", "Permit No.")) },
+                                leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            )
 
                             OutlinedTextField(
                                 value = vehicleModel,
@@ -671,6 +665,9 @@ internal fun SettingsSubScreen(
             }
             item {
                 SoundSettingsCard()
+            }
+            item {
+                PrivacyPolicyCard(testTag = "settings_privacy_policy_card")
             }
         }
     }
@@ -1046,6 +1043,9 @@ internal fun SupportSubScreen(
                         Text(a, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+            }
+            item {
+                PrivacyPolicyCard(testTag = "support_privacy_policy_card")
             }
             item {
                 Text(

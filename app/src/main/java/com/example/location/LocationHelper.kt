@@ -17,6 +17,7 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -164,7 +165,8 @@ object LocationHelper {
             }
         } catch (_: SecurityException) {
             null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             try {
                 client.lastLocation.await()?.let {
                     GeoPoint(
@@ -173,7 +175,8 @@ object LocationHelper {
                         accuracyMeters = if (it.hasAccuracy()) it.accuracy else null
                     )
                 }
-            } catch (_: Exception) {
+            } catch (fallbackEx: Exception) {
+                if (fallbackEx is CancellationException) throw fallbackEx
                 null
             }
         }
@@ -202,7 +205,8 @@ object LocationHelper {
                 }
                 val address = addresses.firstOrNull() ?: return@withContext null
                 formatAddressLabel(address)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 null
             }
         }
@@ -259,7 +263,8 @@ object LocationHelper {
                     longitude = best.longitude,
                     key = "CUSTOM"
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 null
             }
         }

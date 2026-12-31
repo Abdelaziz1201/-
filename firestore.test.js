@@ -708,13 +708,16 @@ test("Driver taxiType is selectable once before registration and permanently loc
     })
   );
 
-  // Submit initial driverApplication as GRAND with required 4 documents (CIN front/back, trust license front, taxi photo)
+  // Submit initial driverApplication as GRAND with required 4 documents + archival fields
   await assertSucceeds(
     newDriverDb.collection("driverApplications").doc(newDriverUid).set({
       driverId: newDriverUid,
       displayName: "طارق",
       taxiType: "GRAND",
       taxiNumber: "55",
+      agrementNumber: "AG-1240",
+      trustLicenseExpiry: "2027/12/31",
+      insuranceExpiry: "2027/06/30",
       status: "PENDING",
       hasCinFront: true,
       hasCinBack: true,
@@ -722,6 +725,21 @@ test("Driver taxiType is selectable once before registration and permanently loc
       hasTaxiPhoto: true,
       submittedAt: new Date(Date.now() - 1400),
       updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+
+  // Oversized agrementNumber (> 30 chars) MUST fail
+  await assertFails(
+    newDriverDb.collection("driverApplications").doc(newDriverUid).update({
+      agrementNumber: "X".repeat(31),
+      taxiNumber: "55",
+      status: "PENDING",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: new Date(Date.now() - 1350),
+      updatedAt: new Date(Date.now() - 1350),
     })
   );
 
@@ -773,10 +791,13 @@ test("Driver taxiType is selectable once before registration and permanently loc
     })
   );
 
-  // Resubmitting driverApplication keeping the same taxiType succeeds
+  // Resubmitting driverApplication keeping the same taxiType and updating archival fields succeeds
   await assertSucceeds(
     newDriverDb.collection("driverApplications").doc(newDriverUid).update({
       taxiNumber: "56",
+      agrementNumber: "AG-1241",
+      trustLicenseExpiry: "2028/01/15",
+      insuranceExpiry: "2027/09/01",
       status: "PENDING",
       hasCinFront: true,
       hasCinBack: true,

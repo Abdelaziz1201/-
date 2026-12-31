@@ -132,6 +132,13 @@ fun NadorOsmMap(
         true
     }
 
+    val userDotDrawable = remember(context) { createUserBlueDotDrawable(context) }
+    val badgeDrawableCache = remember(context) { mutableMapOf<String, BitmapDrawable>() }
+    fun cachedBadge(key: String, create: () -> BitmapDrawable): BitmapDrawable {
+        if (badgeDrawableCache.size > 100) badgeDrawableCache.clear()
+        return badgeDrawableCache.getOrPut(key, create)
+    }
+
     var hasLocationPermission by remember {
         mutableStateOf(LocationHelper.hasLocationPermission(context))
     }
@@ -171,10 +178,10 @@ fun NadorOsmMap(
 
     // Resolve route coordinates safely
     val pickupPoint: GeoPoint? = remember(focusedRoute) {
-        focusedRoute?.resolvePickupLatLng()?.let { GeoPoint(it.latitude, it.longitude) }
+        focusedRoute?.resolvePickupLatLng()
     }
     val dropoffPoint: GeoPoint? = remember(focusedRoute) {
-        focusedRoute?.resolveDropoffLatLng()?.let { GeoPoint(it.latitude, it.longitude) }
+        focusedRoute?.resolveDropoffLatLng()
     }
 
     // Quantize live driver GPS so OSRM isn't spammed on tiny <40m jitter
@@ -500,7 +507,7 @@ fun NadorOsmMap(
                             position = center
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             title = "موقعك الحالي"
-                            icon = createUserBlueDotDrawable(context)
+                            icon = userDotDrawable
                         }
                         map.overlays.add(userMarker)
                     }
@@ -512,22 +519,26 @@ fun NadorOsmMap(
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             title = "نقطة الانطلاق"
                             snippet = focusedRoute.pickupLabel
-                            icon = createPinBadgeDrawable(
-                                context = context,
-                                label = "انطلاق",
-                                fillHex = "#1B8E4B"
-                            )
+                            icon = cachedBadge("pin|انطلاق|#1B8E4B") {
+                                createPinBadgeDrawable(
+                                    context = context,
+                                    label = "انطلاق",
+                                    fillHex = "#1B8E4B"
+                                )
+                            }
                         }
                         val endMarker = Marker(map).apply {
                             position = OsmGeoPoint(dropoffPoint.latitude, dropoffPoint.longitude)
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             title = "الوجهة"
                             snippet = focusedRoute.dropoffLabel
-                            icon = createPinBadgeDrawable(
-                                context = context,
-                                label = "وجهة",
-                                fillHex = "#D9202C"
-                            )
+                            icon = cachedBadge("pin|وجهة|#D9202C") {
+                                createPinBadgeDrawable(
+                                    context = context,
+                                    label = "وجهة",
+                                    fillHex = "#D9202C"
+                                )
+                            }
                         }
                         map.overlays.add(startMarker)
                         map.overlays.add(endMarker)
@@ -535,6 +546,7 @@ fun NadorOsmMap(
 
                     // 5) Tracked Live Driver Taxi Marker (real-time moving taxi during accepted ride!)
                     if (trackedDriverLocation != null) {
+                        val trackedLabel = trackedDriverLabel?.take(12)?.ifBlank { "طاكسي" } ?: "طاكسي"
                         val driverMarker = Marker(map).apply {
                             position = OsmGeoPoint(
                                 trackedDriverLocation.latitude,
@@ -542,12 +554,14 @@ fun NadorOsmMap(
                             )
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             title = trackedDriverLabel ?: "موقع السائق المباشر"
-                            icon = createTaxiBadgeDrawable(
-                                context = context,
-                                label = trackedDriverLabel?.take(12)?.ifBlank { "طاكسي" } ?: "طاكسي",
-                                bgHex = "#D9202C",
-                                ringHex = "#10B981"
-                            )
+                            icon = cachedBadge("taxi|$trackedLabel|#D9202C|#10B981") {
+                                createTaxiBadgeDrawable(
+                                    context = context,
+                                    label = trackedLabel,
+                                    bgHex = "#D9202C",
+                                    ringHex = "#10B981"
+                                )
+                            }
                         }
                         map.overlays.add(driverMarker)
                     }
@@ -562,17 +576,21 @@ fun NadorOsmMap(
                                 OsmGeoPoint(lm.lat, lm.lng)
                             }
                             val taxiType = TaxiType.safeValueOf(driver.taxiType)
+                            val taxiBadgeLabel = driver.taxiNumber.ifBlank { if (taxiType == TaxiType.PETIT) "ص" else "ك" }
+                            val taxiBgHex = if (taxiType == TaxiType.PETIT) "#D9202C" else "#0F766E"
                             val marker = Marker(map).apply {
                                 position = pt
                                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                 title = driver.displayName.ifBlank { "سائق طاكسي" }
                                 snippet = "${taxiType.labelAr} • ${driver.preferredZone}"
-                                icon = createTaxiBadgeDrawable(
-                                    context = context,
-                                    label = driver.taxiNumber.ifBlank { if (taxiType == TaxiType.PETIT) "ص" else "ك" },
-                                    bgHex = if (taxiType == TaxiType.PETIT) "#D9202C" else "#0F766E",
-                                    ringHex = "#10B981"
-                                )
+                                icon = cachedBadge("taxi|$taxiBadgeLabel|$taxiBgHex|#10B981") {
+                                    createTaxiBadgeDrawable(
+                                        context = context,
+                                        label = taxiBadgeLabel,
+                                        bgHex = taxiBgHex,
+                                        ringHex = "#10B981"
+                                    )
+                                }
                             }
                             map.overlays.add(marker)
                         }
@@ -594,16 +612,19 @@ fun NadorOsmMap(
                                 taxiType == TaxiType.PETIT -> "#D9202C"
                                 else -> "#0F766E"
                             }
+                            val pinLabel = "${ride.offeredFareDh} د"
                             val marker = Marker(map).apply {
                                 position = pt
                                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                 title = "${ride.offeredFareDh} د.م. • ${ride.passengerName}"
                                 snippet = "${ride.pickupArea} ← ${ride.dropoffArea}"
-                                icon = createPinBadgeDrawable(
-                                    context = context,
-                                    label = "${ride.offeredFareDh} د",
-                                    fillHex = bgHex
-                                )
+                                icon = cachedBadge("pin|$pinLabel|$bgHex") {
+                                    createPinBadgeDrawable(
+                                        context = context,
+                                        label = pinLabel,
+                                        fillHex = bgHex
+                                    )
+                                }
                                 setOnMarkerClickListener { _, _ ->
                                     onRidePinClick(ride)
                                     false
@@ -648,11 +669,13 @@ fun NadorOsmMap(
                                     append(whereText)
                                     if (alert.note.isNotBlank()) append(" • ${alert.note}")
                                 }
-                                icon = createSosBadgeDrawable(
-                                    context = context,
-                                    taxiNumber = alert.taxiNumber,
-                                    blinkAlt = blinkAlt
-                                )
+                                icon = cachedBadge("sos|${alert.taxiNumber}|$blinkAlt") {
+                                    createSosBadgeDrawable(
+                                        context = context,
+                                        taxiNumber = alert.taxiNumber,
+                                        blinkAlt = blinkAlt
+                                    )
+                                }
                             }
                             map.overlays.add(sosMarker)
                         }

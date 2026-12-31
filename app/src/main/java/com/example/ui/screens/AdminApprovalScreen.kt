@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,7 +29,11 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -49,12 +55,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,9 +77,11 @@ import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.i18n.tr
 import com.example.media.DriverDocImageHelper
+import com.example.media.DriverDossierExporter
 import com.example.ui.components.AdminUpdateCenter
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
+import kotlinx.coroutines.launch
 
 private enum class AdminSection(val labelAr: String) {
     DRIVERS("اعتماد السائقين"),
@@ -85,6 +95,7 @@ private enum class AdminFilter(val labelAr: String) {
     ALL("الكل")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminApprovalScreen(
     applicationsState: UiState<List<DriverApplication>>,
@@ -113,24 +124,49 @@ fun AdminApprovalScreen(
         updateUrl: String,
         forceUpdate: Boolean
     ) -> Unit,
-    onClearRelease: () -> Unit
+    onClearRelease: () -> Unit,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val brand = TaxiNadorThemeExtras.brandColors
     var section by remember { mutableStateOf(AdminSection.DRIVERS) }
     var filter by remember { mutableStateOf(AdminFilter.PENDING) }
+    var taxiClassFilter by remember { mutableStateOf<TaxiType?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var reviewingApp by remember { mutableStateOf<DriverApplication?>(null) }
 
     val allApps = (applicationsState as? UiState.Success)?.data.orEmpty()
     val pendingCount = remember(allApps) {
         allApps.count { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.PENDING }
     }
-    val filteredApps = remember(allApps, filter) {
-        when (filter) {
-            AdminFilter.PENDING -> allApps.filter { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.PENDING }
-            AdminFilter.APPROVED -> allApps.filter { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.APPROVED }
-            AdminFilter.REJECTED -> allApps.filter { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.REJECTED }
-            AdminFilter.ALL -> allApps
-        }
+    val approvedCount = remember(allApps) {
+        allApps.count { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.APPROVED }
+    }
+    val filteredApps = remember(allApps, filter, taxiClassFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        allApps
+            .filter { app ->
+                when (filter) {
+                    AdminFilter.PENDING -> DriverApprovalStatus.safeValueOf(app.status) == DriverApprovalStatus.PENDING
+                    AdminFilter.APPROVED -> DriverApprovalStatus.safeValueOf(app.status) == DriverApprovalStatus.APPROVED
+                    AdminFilter.REJECTED -> DriverApprovalStatus.safeValueOf(app.status) == DriverApprovalStatus.REJECTED
+                    AdminFilter.ALL -> true
+                }
+            }
+            .filter { app ->
+                taxiClassFilter == null || TaxiType.safeValueOf(app.taxiType) == taxiClassFilter
+            }
+            .filter { app ->
+                if (q.isEmpty()) true
+                else {
+                    app.displayName.lowercase().contains(q) ||
+                        app.taxiNumber.lowercase().contains(q) ||
+                        app.phone.lowercase().contains(q) ||
+                        app.email.lowercase().contains(q) ||
+                        app.agrementNumber.lowercase().contains(q) ||
+                        app.vehicleModel.lowercase().contains(q) ||
+                        app.preferredZone.lowercase().contains(q)
+                }
+            }
     }
 
     LazyColumn(
@@ -160,15 +196,15 @@ fun AdminApprovalScreen(
                     )
                     Column {
                         Text(
-                            text = tr("لوحة الإدارة — طاكسي الناظور", "Panneau Admin — Taxi Nador", "Admin Panel — Taxi Nador"),
+                            text = tr("لوحة الإدارة والأرشيف — طاكسي الناظور", "Panneau Admin & Archive — Taxi Nador", "Admin & Archive — Taxi Nador"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = tr(
-                                "اعتماد السائقين ($pendingCount بالانتظار) • إرسال التحديثات والإشعارات الفورية",
-                                "Chauffeurs en attente : $pendingCount • Mises à jour en direct",
-                                "Pending drivers: $pendingCount • Live updates & broadcasts"
+                                "الأرشيف: ${allApps.size} ملف ($approvedCount مقبول • $pendingCount بالانتظار)",
+                                "Archives : ${allApps.size} dossiers ($approvedCount validés • $pendingCount en attente)",
+                                "Archive: ${allApps.size} files ($approvedCount approved • $pendingCount pending)"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -240,25 +276,86 @@ fun AdminApprovalScreen(
             }
         } else {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AdminFilter.entries.forEach { option ->
-                        FilterChip(
-                            selected = filter == option,
-                            onClick = { filter = option },
-                            label = {
-                                val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
-                                    "${option.labelAr} ($pendingCount)"
-                                } else option.labelAr
-                                Text(text, style = MaterialTheme.typography.labelSmall)
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { if (it.length <= 60) searchQuery = it },
+                    label = {
+                        Text(
+                            tr(
+                                "بحث بالاسم، رقم المأذونية، الهاتف أو المنطقة...",
+                                "Rechercher par nom, n° d'agrément, téléphone ou zone...",
+                                "Search by name, permit #, phone or zone..."
                             )
                         )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = tr("مسح البحث", "Effacer", "Clear")
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_driver_search_input")
+                )
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AdminFilter.entries.forEach { option ->
+                            FilterChip(
+                                selected = filter == option,
+                                onClick = { filter = option },
+                                label = {
+                                    val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
+                                        "${option.labelAr} ($pendingCount)"
+                                    } else option.labelAr
+                                    Text(text, style = MaterialTheme.typography.labelSmall)
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val classOptions: List<Pair<TaxiType?, String>> = listOf(
+                            null to tr("كل الأصناف", "Toutes catégories", "All classes"),
+                            TaxiType.PETIT to tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                            TaxiType.GRAND to tr("طاكسي كبير", "Grand Taxi", "Grand Taxi")
+                        )
+                        classOptions.forEach { (typeOpt, label) ->
+                            FilterChip(
+                                selected = taxiClassFilter == typeOpt,
+                                onClick = { taxiClassFilter = typeOpt },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = brand.amberWarmContainer,
+                                    selectedLabelColor = brand.amberWarm
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -327,6 +424,7 @@ fun AdminApprovalScreen(
             docs = selectedDocs,
             isLoadingDocs = isLoadingDocs,
             isBusy = isBusy,
+            onShowMessage = onShowMessage,
             onDismiss = {
                 reviewingApp = null
                 onClearDriverDocs()
@@ -383,8 +481,9 @@ private fun AdminApplicationCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
+                    val permitNo = app.taxiNumber.ifBlank { app.agrementNumber }
                     Text(
-                        text = "رقم سيارة الأجرة: ${app.taxiNumber} • ${app.vehicleModel}",
+                        text = "رقم المأذونية: $permitNo • ${app.vehicleModel}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -393,13 +492,24 @@ private fun AdminApplicationCard(
                 TaxiTypeBadge(TaxiType.safeValueOf(app.taxiType))
             }
 
-            if (app.phone.isNotBlank() || app.email.isNotBlank()) {
+            if (app.phone.isNotBlank() || app.email.isNotBlank() || (app.agrementNumber.isNotBlank() && app.agrementNumber != app.taxiNumber)) {
                 Text(
                     text = listOfNotNull(
                         app.phone.takeIf { it.isNotBlank() },
-                        app.email.takeIf { it.isNotBlank() }
+                        app.email.takeIf { it.isNotBlank() },
+                        app.agrementNumber.takeIf { it.isNotBlank() && it != app.taxiNumber }?.let { "مرجع: $it" }
                     ).joinToString(" • "),
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (app.trustLicenseExpiry.isNotBlank() || app.insuranceExpiry.isNotBlank()) {
+                Text(
+                    text = listOfNotNull(
+                        app.trustLicenseExpiry.takeIf { it.isNotBlank() }?.let { "رخصة الثقة: $it" },
+                        app.insuranceExpiry.takeIf { it.isNotBlank() }?.let { "التأمين: $it" }
+                    ).joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -408,10 +518,10 @@ private fun AdminApplicationCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                DocChip(tr("تعريف (أمام)", "CIN (recto)", "ID (front)"), app.hasCinFront)
-                DocChip(tr("تعريف (خلف)", "CIN (verso)", "ID (back)"), app.hasCinBack)
-                DocChip(tr("رخصة الثقة (أمام)", "Confiance (recto)", "Trust (front)"), app.hasTrustLicense)
-                DocChip(tr("صورة الطاكسي", "Photo taxi", "Taxi photo"), app.hasTaxiPhoto)
+                DocChip(tr("صورة الطاكسي (المأذونية)", "Photo taxi (agrément)", "Taxi photo (permit)"), app.hasTaxiPhoto)
+                if (app.hasCinFront) DocChip(tr("تعريف (أمام)", "CIN (recto)", "ID (front)"), true)
+                if (app.hasCinBack) DocChip(tr("تعريف (خلف)", "CIN (verso)", "ID (back)"), true)
+                if (app.hasTrustLicense) DocChip(tr("رخصة الثقة (أمام)", "Confiance (recto)", "Trust (front)"), true)
             }
 
             Row(
@@ -483,13 +593,17 @@ private fun AdminReviewBottomSheet(
     docs: Map<DriverDocType, String>?,
     isLoadingDocs: Boolean,
     isBusy: Boolean,
+    onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit,
     onApprove: (String) -> Unit,
     onReject: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val brand = TaxiNadorThemeExtras.brandColors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var adminNote by remember(app.driverId) { mutableStateOf(app.adminNote) }
+    var isExporting by remember(app.driverId) { mutableStateOf(false) }
 
     LaunchedEffect(app.driverId) {
         adminNote = app.adminNote
@@ -509,7 +623,7 @@ private fun AdminReviewBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "مراجعة وثائق السائق: ${app.displayName}",
+                text = "ملف السائق: ${app.displayName}",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold
             )
@@ -522,8 +636,9 @@ private fun AdminReviewBottomSheet(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val permitNo = app.taxiNumber.ifBlank { app.agrementNumber }
                     Text(
-                        text = "رقم سيارة الأجرة: ${app.taxiNumber}",
+                        text = "رقم المأذونية: $permitNo",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -534,6 +649,117 @@ private fun AdminReviewBottomSheet(
                     )
                     if (app.phone.isNotBlank()) Text("الهاتف: ${app.phone}", style = MaterialTheme.typography.bodySmall)
                     if (app.email.isNotBlank()) Text("البريد: ${app.email}", style = MaterialTheme.typography.bodySmall)
+                    if (app.agrementNumber.isNotBlank() && app.agrementNumber != app.taxiNumber) {
+                        Text("مرجع إضافي: ${app.agrementNumber}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (app.trustLicenseExpiry.isNotBlank()) Text("انتهاء رخصة الثقة: ${app.trustLicenseExpiry}", style = MaterialTheme.typography.bodySmall)
+                    if (app.insuranceExpiry.isNotBlank()) Text("انتهاء التأمين: ${app.insuranceExpiry}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            val savedPdfPrefix = tr(
+                "تم حفظ ملف السائق في التنزيلات:",
+                "Dossier enregistré dans Téléchargements :",
+                "Driver dossier saved to Downloads:"
+            )
+            val pdfSaveErrorText = tr("تعذر حفظ ملف PDF", "Impossible d'enregistrer le PDF", "Could not save PDF")
+            val shareChooserTitle = tr("مشاركة ملف السائق", "Partager le dossier", "Share driver dossier")
+            val pdfShareErrorText = tr("تعذر مشاركة ملف PDF", "Impossible de partager le PDF", "Could not share PDF")
+            val savedImagePrefix = tr(
+                "تم حفظ الصورة في التنزيلات:",
+                "Image enregistrée :",
+                "Image saved to Downloads:"
+            )
+            val imageSaveErrorText = tr("تعذر حفظ الصورة", "Impossible d'enregistrer l'image", "Could not save image")
+
+            // Export / Save / Share entire driver dossier as PDF
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            isExporting = true
+                            DriverDossierExporter.saveDossierPdfToDownloads(context, app, docs)
+                                .onSuccess { fileName ->
+                                    onShowMessage("$savedPdfPrefix $fileName")
+                                }
+                                .onFailure { err ->
+                                    onShowMessage(err.localizedMessage ?: pdfSaveErrorText)
+                                }
+                            isExporting = false
+                        }
+                    },
+                    enabled = !isLoadingDocs && !isExporting,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("admin_export_pdf_button")
+                ) {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureAsPdf,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = tr("حفظ ملف PDF", "Enregistrer PDF", "Save PDF"),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            isExporting = true
+                            DriverDossierExporter.shareDossierPdf(context, app, docs)
+                                .onSuccess { uri ->
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/pdf"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(
+                                            Intent.EXTRA_SUBJECT,
+                                            "ملف السائق ${app.displayName} - ${app.taxiNumber}"
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, shareChooserTitle)
+                                    )
+                                }
+                                .onFailure { err ->
+                                    onShowMessage(err.localizedMessage ?: pdfShareErrorText)
+                                }
+                            isExporting = false
+                        }
+                    },
+                    enabled = !isLoadingDocs && !isExporting,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("admin_share_pdf_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = tr("مشاركة PDF", "Partager PDF", "Share PDF"),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
@@ -547,16 +773,58 @@ private fun AdminReviewBottomSheet(
                     CircularProgressIndicator()
                 }
             } else {
-                DriverDocType.entries.forEach { docType ->
+                val orderedDocTypes = listOf(
+                    DriverDocType.TAXI_PHOTO,
+                    DriverDocType.CIN_FRONT,
+                    DriverDocType.CIN_BACK,
+                    DriverDocType.TRUST_LICENSE
+                )
+                orderedDocTypes.forEach { docType ->
                     val base64 = docs?.get(docType)
-                    val docLabel = tr(docType.labelAr, docType.labelFr, docType.labelEn)
                     val bitmap = remember(base64) { DriverDocImageHelper.decodeBase64ToImageBitmap(base64) }
+                    if (docType != DriverDocType.TAXI_PHOTO && bitmap == null) {
+                        return@forEach
+                    }
+                    val docLabel = tr(docType.labelAr, docType.labelFr, docType.labelEn)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = docLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = docLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (bitmap != null && !base64.isNullOrBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            DriverDossierExporter.saveDocImageToDownloads(
+                                                context = context,
+                                                app = app,
+                                                docType = docType,
+                                                base64 = base64
+                                            ).onSuccess { fileName ->
+                                                onShowMessage("$savedImagePrefix $fileName")
+                                            }.onFailure { err ->
+                                                onShowMessage(err.localizedMessage ?: imageSaveErrorText)
+                                            }
+                                        }
+                                    },
+                                    enabled = !isExporting,
+                                    modifier = Modifier.testTag("admin_save_doc_${docType.key}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = tr("حفظ $docLabel", "Enregistrer $docLabel", "Save $docLabel"),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap,
@@ -575,7 +843,7 @@ private fun AdminReviewBottomSheet(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "لم تُرفق صورة هذه الوثيقة.",
+                                    text = "لم تُرفق صورة سيارة الأجرة.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(12.dp)
@@ -590,7 +858,7 @@ private fun AdminReviewBottomSheet(
                 value = adminNote,
                 onValueChange = { if (it.length <= 250) adminNote = it },
                 label = { Text("ملاحظة للسائق (اختياري / سبب الرفض)") },
-                placeholder = { Text("مثال: يرجى إعادة تصوير رخصة الثقة بوضوح أكبر") },
+                placeholder = { Text("مثال: يرجى إعادة تصوير سيارة الأجرة لإظهار رقم المأذونية بوضوح") },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 3

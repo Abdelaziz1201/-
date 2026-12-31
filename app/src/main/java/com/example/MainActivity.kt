@@ -183,9 +183,19 @@ private fun TaxiNadorAppRoot(
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     var emailVerifiedTick by remember { mutableStateOf(0) }
+    var pendingPhoneForOnboarding by remember { mutableStateOf("") }
+
+    LaunchedEffect(user?.uid, user?.isAnonymous) {
+        if (user == null || user.isAnonymous) {
+            pendingPhoneForOnboarding = ""
+        }
+    }
 
     if (user == null || user.isAnonymous) {
-        AuthScreen(onAuthSuccess = {
+        AuthScreen(onAuthSuccess = { prefilledPhone ->
+            if (prefilledPhone.isNotBlank()) {
+                pendingPhoneForOnboarding = prefilledPhone
+            }
             currentUser = Firebase.auth.currentUser
             emailVerifiedTick++
         })
@@ -198,6 +208,7 @@ private fun TaxiNadorAppRoot(
             },
             onSignOut = {
                 com.example.service.DriverOnlineService.stop(context)
+                pendingPhoneForOnboarding = ""
                 signOut(credentialManager, scope)
             }
         )
@@ -208,9 +219,10 @@ private fun TaxiNadorAppRoot(
                 displayName = user.displayName.orEmpty(),
                 email = user.email.orEmpty(),
                 isEmailVerified = user.isEmailVerified,
-                phoneNumber = user.phoneNumber.orEmpty(),
+                phoneNumber = user.phoneNumber.orEmpty().ifBlank { pendingPhoneForOnboarding },
                 pendingSosAlertId = pendingSosAlertId,
-                onConsumedSosAlertId = onConsumedSosAlertId
+                onConsumedSosAlertId = onConsumedSosAlertId,
+                onClearPendingPhone = { pendingPhoneForOnboarding = "" }
             )
         }
     }
@@ -224,7 +236,8 @@ private fun AuthenticatedTaxiApp(
     isEmailVerified: Boolean,
     phoneNumber: String = "",
     pendingSosAlertId: String? = null,
-    onConsumedSosAlertId: () -> Unit = {}
+    onConsumedSosAlertId: () -> Unit = {},
+    onClearPendingPhone: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -393,7 +406,11 @@ private fun AuthenticatedTaxiApp(
                         style = MaterialTheme.typography.titleMedium
                     )
                     androidx.compose.material3.OutlinedButton(
-                        onClick = { signOut(credentialManager, scope) }
+                        onClick = {
+                            com.example.service.DriverOnlineService.stop(context)
+                            onClearPendingPhone()
+                            signOut(credentialManager, scope)
+                        }
                     ) {
                         Text("تسجيل الخروج والمحاولة مجدداً")
                     }
@@ -415,6 +432,7 @@ private fun AuthenticatedTaxiApp(
                     onConfirm = viewModel::confirmOnboarding,
                     onSignOut = {
                         com.example.service.DriverOnlineService.stop(context)
+                        onClearPendingPhone()
                         signOut(credentialManager, scope)
                     }
                 )
@@ -711,7 +729,8 @@ private fun AuthenticatedTaxiApp(
                                     onPublishBroadcast = viewModel::publishAdminBroadcast,
                                     onClearBroadcast = viewModel::deactivateAdminBroadcast,
                                     onPublishRelease = viewModel::publishAppRelease,
-                                    onClearRelease = viewModel::clearAppRelease
+                                    onClearRelease = viewModel::clearAppRelease,
+                                    onShowMessage = viewModel::showMessage
                                 )
                             }
 
@@ -763,6 +782,7 @@ private fun AuthenticatedTaxiApp(
                                 onSaveProfile = viewModel::saveDriverProfile,
                                 onSignOut = {
                                     com.example.service.DriverOnlineService.stop(context)
+                                    onClearPendingPhone()
                                     signOut(credentialManager, scope)
                                 }
                             )

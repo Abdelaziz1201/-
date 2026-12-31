@@ -1,6 +1,7 @@
 package com.example.location
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -93,6 +94,7 @@ object RoadRouteHelper {
                 )
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Log.w(TAG, "OSRM route fetch failed, using fallback", t)
             fallback
         }

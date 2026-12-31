@@ -132,7 +132,10 @@ class TaxiRepository(
         cinBackBase64: String?,
         trustLicenseBase64: String?,
         taxiPhotoBase64: String?,
-        existingApp: DriverApplication?
+        existingApp: DriverApplication?,
+        agrementNumber: String = "",
+        trustLicenseExpiry: String = "",
+        insuranceExpiry: String = ""
     ): Result<Unit> {
         var docPath = "driverApplications/unknown"
         return try {
@@ -142,6 +145,9 @@ class TaxiRepository(
             val safeName = displayName.trim().ifBlank { "سائق طاكسي" }.take(60)
             val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
             val safeVehicle = vehicleModel.trim().ifBlank { "Dacia Logan" }.take(50)
+            val safeAgrement = agrementNumber.trim().take(30)
+            val safeTrustExp = trustLicenseExpiry.trim().take(20)
+            val safeInsExp = insuranceExpiry.trim().take(20)
 
             val appRef = db.collection("driverApplications").document(uid)
             docPath = appRef.path
@@ -157,6 +163,9 @@ class TaxiRepository(
                 "driverId" to uid,
                 "displayName" to safeName,
                 "taxiNumber" to safeTaxiNumber,
+                "agrementNumber" to safeAgrement,
+                "trustLicenseExpiry" to safeTrustExp,
+                "insuranceExpiry" to safeInsExp,
                 "vehicleModel" to safeVehicle,
                 "preferredZone" to safeZone,
                 "status" to DriverApprovalStatus.PENDING.name,
@@ -209,6 +218,7 @@ class TaxiRepository(
                     "displayName" to safeName,
                     "role" to UserRole.DRIVER.name,
                     "taxiNumber" to safeTaxiNumber,
+                    "licenseNumber" to safeAgrement,
                     "vehicleModel" to safeVehicle,
                     "preferredZone" to safeZone,
                     "online" to false,
@@ -274,7 +284,10 @@ class TaxiRepository(
         cinBackBase64: String? = null,
         trustLicenseBase64: String? = null,
         taxiPhotoBase64: String? = null,
-        phoneConfirmed: Boolean = false
+        phoneConfirmed: Boolean = false,
+        agrementNumber: String = "",
+        trustLicenseExpiry: String = "",
+        insuranceExpiry: String = ""
     ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
@@ -284,6 +297,9 @@ class TaxiRepository(
             }.take(60)
             val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
             val safeTaxiNumber = taxiNumber.trim().take(20)
+            val safeAgrement = agrementNumber.trim().take(30)
+            val safeTrustExp = trustLicenseExpiry.trim().take(20)
+            val safeInsExp = insuranceExpiry.trim().take(20)
             val safeVehicle = vehicleModel.trim().ifBlank {
                 if (role == UserRole.DRIVER) "Dacia Logan" else ""
             }.take(50)
@@ -304,7 +320,7 @@ class TaxiRepository(
                     "role" to role.name,
                     "taxiType" to taxiType.name,
                     "taxiNumber" to safeTaxiNumber,
-                    "licenseNumber" to "",
+                    "licenseNumber" to safeAgrement,
                     "vehicleModel" to safeVehicle,
                     "preferredZone" to safeZone,
                     "online" to autoOnline,
@@ -332,6 +348,9 @@ class TaxiRepository(
                     "displayName" to safeName,
                     "taxiType" to taxiType.name,
                     "taxiNumber" to safeTaxiNumber,
+                    "agrementNumber" to safeAgrement,
+                    "trustLicenseExpiry" to safeTrustExp,
+                    "insuranceExpiry" to safeInsExp,
                     "vehicleModel" to safeVehicle,
                     "preferredZone" to safeZone,
                     "status" to DriverApprovalStatus.PENDING.name,

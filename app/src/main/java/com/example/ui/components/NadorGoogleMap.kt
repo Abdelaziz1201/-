@@ -10,7 +10,6 @@ import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.SosAlert
 import com.example.location.GeoPoint
-import com.google.android.gms.maps.model.LatLng
 
 data class FocusedRoutePoints(
     val pickupKey: String,
@@ -22,16 +21,16 @@ data class FocusedRoutePoints(
     val dropoffLat: Double? = null,
     val dropoffLng: Double? = null
 ) {
-    fun resolvePickupLatLng(): LatLng {
-        if (pickupLat != null && pickupLng != null) return LatLng(pickupLat, pickupLng)
+    fun resolvePickupLatLng(): GeoPoint {
+        if (pickupLat != null && pickupLng != null) return GeoPoint(pickupLat, pickupLng)
         val lm = NadorLocations.find(pickupKey) ?: NadorLocations.all.first()
-        return LatLng(lm.lat, lm.lng)
+        return GeoPoint(lm.lat, lm.lng)
     }
 
-    fun resolveDropoffLatLng(): LatLng {
-        if (dropoffLat != null && dropoffLng != null) return LatLng(dropoffLat, dropoffLng)
+    fun resolveDropoffLatLng(): GeoPoint {
+        if (dropoffLat != null && dropoffLng != null) return GeoPoint(dropoffLat, dropoffLng)
         val lm = NadorLocations.find(dropoffKey) ?: NadorLocations.all[1]
-        return LatLng(lm.lat, lm.lng)
+        return GeoPoint(lm.lat, lm.lng)
     }
 }
 

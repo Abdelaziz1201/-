@@ -108,12 +108,12 @@ enum class DriverDocType(
     ),
     TAXI_PHOTO(
         key = "taxiPhoto",
-        labelAr = "صورة سيارة الأجرة",
-        labelFr = "Photo du taxi",
-        labelEn = "Taxi Photo",
-        hintAr = "صورة واضحة لسيارة الأجرة من الخارج تُظهر الرقم",
-        hintFr = "Photo claire de l'extérieur du taxi avec le numéro",
-        hintEn = "Clear exterior photo of your taxi showing its number"
+        labelAr = "صورة سيارة الأجرة (تبين رقم المأذونية)",
+        labelFr = "Photo du taxi (avec n° d'agrément)",
+        labelEn = "Taxi Photo (showing permit no.)",
+        hintAr = "صورة واضحة لسيارة الأجرة من الخارج تُظهر رقم المأذونية بوضوح",
+        hintFr = "Photo claire de l'extérieur du taxi montrant le n° d'agrément",
+        hintEn = "Clear exterior photo of your taxi showing the permit number"
     );
 
     companion object {
@@ -255,6 +255,9 @@ data class DriverApplication(
     val email: String = "",
     val taxiType: String = TaxiType.PETIT.name,
     val taxiNumber: String = "",
+    val agrementNumber: String = "",
+    val trustLicenseExpiry: String = "",
+    val insuranceExpiry: String = "",
     val vehicleModel: String = "",
     val preferredZone: String = "وسط المدينة والكورنيش",
     val status: String = DriverApprovalStatus.PENDING.name,

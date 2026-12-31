@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Visibility
@@ -47,7 +46,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +53,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,26 +80,23 @@ import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.sendPasswordReset
-import com.example.auth.sendPhoneOtp
 import com.example.auth.signInWithEmail
 import com.example.auth.signUpWithEmail
-import com.example.auth.verifyPhoneOtp
 import com.example.data.MoroccanPhoneHelper
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.tr
 import com.example.ui.components.LanguageSwitcherPill
+import com.example.ui.components.PrivacyPolicyTextButton
 import com.example.ui.theme.TaxiNadorThemeExtras
-import com.google.firebase.auth.PhoneAuthProvider
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AuthMethodTab {
-    GOOGLE, EMAIL, PHONE
+    GOOGLE, EMAIL
 }
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: (prefilledPhone: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -115,34 +109,20 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
-    // Email/Password state
+    // Email/Password state (+ optional direct phone number without SMS OTP)
     var isSignUpMode by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
-    // Phone OTP state
-    var phoneInput by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
-    var verificationId by remember { mutableStateOf<String?>(null) }
-    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
-    var phoneCooldown by remember { mutableIntStateOf(0) }
-    var phoneOtpTimeoutJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
-    LaunchedEffect(phoneCooldown) {
-        if (phoneCooldown > 0) {
-            delay(1000L)
-            phoneCooldown--
-        }
-    }
-
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
+            onAuthSuccess = { onAuthSuccess("") },
             onUnauthenticated = {},
             scope = scope
         )
@@ -243,7 +223,7 @@ fun AuthScreen(
                 }
             }
 
-            // 3-tab auth method switcher
+            // 2-tab auth method switcher (Google / Email)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -261,8 +241,6 @@ fun AuthScreen(
                         icon = Icons.Rounded.AccountCircle,
                         selected = selectedTab == AuthMethodTab.GOOGLE,
                         onClick = {
-                            phoneOtpTimeoutJob?.cancel()
-                            phoneOtpTimeoutJob = null
                             isLoading = false
                             selectedTab = AuthMethodTab.GOOGLE
                             errorMessage = null
@@ -272,30 +250,16 @@ fun AuthScreen(
                         modifier = Modifier.weight(1f)
                     )
                     AuthTabPill(
-                        label = tr("البريد", "E-mail", "Email"),
+                        label = tr("البريد الإلكتروني", "E-mail", "Email"),
                         icon = Icons.Rounded.Email,
                         selected = selectedTab == AuthMethodTab.EMAIL,
                         onClick = {
-                            phoneOtpTimeoutJob?.cancel()
-                            phoneOtpTimeoutJob = null
                             isLoading = false
                             selectedTab = AuthMethodTab.EMAIL
                             errorMessage = null
                             infoMessage = null
                         },
                         testTag = "auth_tab_email",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AuthTabPill(
-                        label = tr("الهاتف", "Tél", "Phone"),
-                        icon = Icons.Rounded.Phone,
-                        selected = selectedTab == AuthMethodTab.PHONE,
-                        onClick = {
-                            selectedTab = AuthMethodTab.PHONE
-                            errorMessage = null
-                            infoMessage = null
-                        },
-                        testTag = "auth_tab_phone",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -349,7 +313,7 @@ fun AuthScreen(
                                     credentialManager = credentialManager,
                                     onAuthSuccess = {
                                         isLoading = false
-                                        onAuthSuccess()
+                                        onAuthSuccess("")
                                     },
                                     onAuthError = { msg ->
                                         isLoading = false
@@ -487,6 +451,28 @@ fun AuthScreen(
                                         .fillMaxWidth()
                                         .testTag("auth_fullname_input")
                                 )
+                                OutlinedTextField(
+                                    value = phoneInput,
+                                    onValueChange = { if (it.length <= 20) phoneInput = it },
+                                    label = {
+                                        Text(
+                                            tr(
+                                                "رقم الهاتف (06/07 - بدون SMS)",
+                                                "Téléphone (06/07 - sans SMS)",
+                                                "Phone number (06/07 - no SMS)"
+                                            )
+                                        )
+                                    },
+                                    placeholder = { Text("0612345678") },
+                                    leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    isError = phoneInput.isNotBlank() && !MoroccanPhoneHelper.isValid(phoneInput),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_signup_phone_input")
+                                )
                             }
 
                             OutlinedTextField(
@@ -594,6 +580,10 @@ fun AuthScreen(
                                         errorMessage = "كلمتا المرور غير متطابقتين."
                                         return@Button
                                     }
+                                    if (isSignUpMode && phoneInput.isNotBlank() && !MoroccanPhoneHelper.isValid(phoneInput)) {
+                                        errorMessage = "صيغة رقم الهاتف غير صحيحة (مثال: 0612345678)."
+                                        return@Button
+                                    }
                                     scope.launch {
                                         isLoading = true
                                         errorMessage = null
@@ -602,12 +592,12 @@ fun AuthScreen(
                                             signUpWithEmail(fullName, cleanEmail, password)
                                                 .onSuccess {
                                                     infoMessage = "تم إنشاء الحساب وإرسال رابط التأكيد إلى بريدك الإلكتروني."
-                                                    onAuthSuccess()
+                                                    onAuthSuccess(phoneInput.trim())
                                                 }
                                                 .onFailure { errorMessage = it.message }
                                         } else {
                                             signInWithEmail(cleanEmail, password)
-                                                .onSuccess { onAuthSuccess() }
+                                                .onSuccess { onAuthSuccess("") }
                                                 .onFailure { errorMessage = it.message }
                                         }
                                         isLoading = false
@@ -644,259 +634,6 @@ fun AuthScreen(
                             }
                         }
                     }
-
-                    AuthMethodTab.PHONE -> Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = tr(
-                                    "الدخول برقم الهاتف (تأكيد SMS)",
-                                    "Connexion par téléphone (SMS)",
-                                    "Sign in with Phone (SMS OTP)"
-                                ),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = tr(
-                                    "أدخل رقم هاتفك المغربي (مثال: 0612345678) أو الدولي مع رمز البلد (+212...) وسنرسل لك رمز تأكيد من 6 أرقام.",
-                                    "Entrez votre numéro marocain (ex: 0612345678) ou international (+212...) pour recevoir un code SMS.",
-                                    "Enter your Moroccan (e.g. 0612345678) or international (+212...) number to receive a 6-digit SMS code."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            OutlinedTextField(
-                                value = phoneInput,
-                                onValueChange = { if (it.length <= 20) phoneInput = it },
-                                label = { Text(tr("رقم الهاتف", "Numéro de téléphone", "Phone number")) },
-                                placeholder = { Text("0612345678 / +212612345678") },
-                                leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                singleLine = true,
-                                enabled = !isLoading,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_phone_input")
-                            )
-
-                            if (verificationId == null) {
-                                Button(
-                                    onClick = {
-                                        if (!MoroccanPhoneHelper.isValidE164(phoneInput)) {
-                                            errorMessage = "يرجى إدخال رقم هاتف صحيح (مثال: 0612345678 أو +212612345678)."
-                                            return@Button
-                                        }
-                                        val e164 = MoroccanPhoneHelper.toE164(phoneInput)
-                                        isLoading = true
-                                        errorMessage = null
-                                        infoMessage = "جاري التحقق وإرسال رمز SMS إلى $e164..."
-                                        phoneOtpTimeoutJob?.cancel()
-                                        phoneOtpTimeoutJob = sendPhoneOtp(
-                                            context = context,
-                                            phoneE164 = e164,
-                                            resendToken = resendToken,
-                                            onCodeSent = { vId, token ->
-                                                phoneOtpTimeoutJob = null
-                                                isLoading = false
-                                                verificationId = vId
-                                                resendToken = token
-                                                phoneCooldown = 60
-                                                infoMessage = "تم إرسال رمز التحقق عبر رسالة SMS إلى $e164"
-                                            },
-                                            onAutoVerified = {
-                                                phoneOtpTimeoutJob = null
-                                                isLoading = false
-                                                onAuthSuccess()
-                                            },
-                                            onError = { msg ->
-                                                phoneOtpTimeoutJob = null
-                                                isLoading = false
-                                                infoMessage = null
-                                                errorMessage = msg
-                                            },
-                                            scope = scope
-                                        )
-                                    },
-                                    enabled = !isLoading,
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = brand.limeVolt,
-                                        contentColor = brand.onLimeVolt
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(54.dp)
-                                        .testTag("auth_send_otp_button")
-                                ) {
-                                    if (isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.5.dp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            text = tr("جاري إرسال الرمز...", "Envoi en cours...", "Sending code..."),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = tr("إرسال رمز التأكيد SMS", "Envoyer le code SMS", "Send SMS Code"),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                                if (isLoading) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            phoneOtpTimeoutJob?.cancel()
-                                            phoneOtpTimeoutJob = null
-                                            isLoading = false
-                                            infoMessage = null
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("auth_cancel_otp_button")
-                                    ) {
-                                        Text(tr("إلغاء الانتظار", "Annuler", "Cancel"))
-                                    }
-                                }
-                            } else {
-                                OutlinedTextField(
-                                    value = otpCode,
-                                    onValueChange = { value ->
-                                        if (value.length <= 6 && value.all { it.isDigit() }) otpCode = value
-                                    },
-                                    label = { Text(tr("رمز التأكيد (6 أرقام)", "Code SMS (6 chiffres)", "OTP code (6 digits)")) },
-                                    placeholder = { Text("123456") },
-                                    leadingIcon = { Icon(Icons.Rounded.Sms, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("auth_otp_input")
-                                )
-
-                                Button(
-                                    onClick = {
-                                        val vId = verificationId ?: return@Button
-                                        if (otpCode.length != 6) {
-                                            errorMessage = "يرجى إدخال رمز التأكيد المكون من 6 أرقام."
-                                            return@Button
-                                        }
-                                        scope.launch {
-                                            isLoading = true
-                                            errorMessage = null
-                                            verifyPhoneOtp(vId, otpCode)
-                                                .onSuccess { onAuthSuccess() }
-                                                .onFailure { errorMessage = it.message }
-                                            isLoading = false
-                                        }
-                                    },
-                                    enabled = !isLoading,
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = brand.limeVolt,
-                                        contentColor = brand.onLimeVolt
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(54.dp)
-                                        .testTag("auth_verify_otp_button")
-                                ) {
-                                    if (isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.5.dp,
-                                            color = brand.onLimeVolt
-                                        )
-                                    } else {
-                                        Text(
-                                            text = tr("تأكيد الرمز والدخول", "Vérifier et entrer", "Verify & Sign In"),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            verificationId = null
-                                            otpCode = ""
-                                            errorMessage = null
-                                            infoMessage = null
-                                        },
-                                        enabled = !isLoading,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Text(tr("تغيير الرقم", "Changer", "Change"))
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val e164 = MoroccanPhoneHelper.toE164(phoneInput)
-                                            isLoading = true
-                                            errorMessage = null
-                                            sendPhoneOtp(
-                                                context = context,
-                                                phoneE164 = e164,
-                                                resendToken = resendToken,
-                                                onCodeSent = { vId, token ->
-                                                    isLoading = false
-                                                    verificationId = vId
-                                                    resendToken = token
-                                                    phoneCooldown = 60
-                                                    infoMessage = "تم إعادة إرسال رمز التأكيد إلى $e164"
-                                                },
-                                                onAutoVerified = {
-                                                    isLoading = false
-                                                    onAuthSuccess()
-                                                },
-                                                onError = { msg ->
-                                                    isLoading = false
-                                                    errorMessage = msg
-                                                },
-                                                scope = scope
-                                            )
-                                        },
-                                        enabled = !isLoading && phoneCooldown == 0,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Text(
-                                            if (phoneCooldown > 0) "${phoneCooldown}s"
-                                            else tr("إعادة الإرسال", "Renvoyer", "Resend")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -910,6 +647,8 @@ fun AuthScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+
+            PrivacyPolicyTextButton(testTag = "auth_privacy_policy_button")
         }
     }
 }

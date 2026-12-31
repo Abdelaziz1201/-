@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.audio.RideSoundEvent
 import com.example.audio.RideSoundManager
+import com.example.data.RIDE_REQUEST_TTL_MS
 import com.example.data.TaxiRepository
 import com.example.data.TaxiType
 import com.example.notifications.RideNotificationHelper
@@ -152,7 +153,11 @@ class DriverOnlineService : Service() {
             repository.observeOpenRides(uid, taxiType)
                 .catch { e -> Log.w(TAG, "Background ride stream error", e) }
                 .collect { rides ->
-                    val freshOpen = rides.filter { it.passengerId != uid }
+                    val now = System.currentTimeMillis()
+                    val freshOpen = rides.filter { ride ->
+                        val created = ride.createdAt?.toDate()?.time ?: now
+                        ride.passengerId != uid && (now - created) < RIDE_REQUEST_TTL_MS
+                    }
                     if (!hasLoadedInitialRides) {
                         hasLoadedInitialRides = true
                         alertedRideIds.clear()
@@ -271,10 +276,18 @@ class DriverOnlineService : Service() {
                 action = ACTION_STOP
                 putExtra(EXTRA_UPDATE_FIRESTORE_OFFLINE, updateFirestoreOffline)
             }
-            runCatching {
-                context.stopService(intent)
-            }.onFailure { err ->
-                Log.w(TAG, "Could not stop DriverOnlineService", err)
+            if (updateFirestoreOffline) {
+                runCatching {
+                    context.startService(intent)
+                }.onFailure {
+                    runCatching { context.stopService(intent) }
+                }
+            } else {
+                runCatching {
+                    context.stopService(intent)
+                }.onFailure { err ->
+                    Log.w(TAG, "Could not stop DriverOnlineService", err)
+                }
             }
             isRunning = false
         }

@@ -847,35 +847,35 @@ class TaxiViewModel(
         cinFrontBase64: String?,
         cinBackBase64: String?,
         trustLicenseBase64: String?,
-        taxiPhotoBase64: String?
+        taxiPhotoBase64: String?,
+        agrementNumber: String = "",
+        trustLicenseExpiry: String = "",
+        insuranceExpiry: String = ""
     ) {
+        val trimmedPhone = phone.trim()
+        if (trimmedPhone.isNotEmpty() && !MoroccanPhoneHelper.isValid(trimmedPhone)) {
+            _onboardingError.value = "يرجى إدخال رقم هاتف مغربي صحيح (مثال: 0612345678 أو +212612345678)"
+            return
+        }
         if (role == UserRole.DRIVER && !isAdmin) {
             if (taxiNumber.trim().isEmpty()) {
-                _onboardingError.value = "يرجى إدخال رقم سيارة الأجرة"
+                _onboardingError.value = "يرجى إدخال رقم المأذونية"
                 return
             }
-            if (
-                cinFrontBase64.isNullOrBlank() ||
-                cinBackBase64.isNullOrBlank() ||
-                trustLicenseBase64.isNullOrBlank() ||
-                taxiPhotoBase64.isNullOrBlank()
-            ) {
-                _onboardingError.value = "يرجى إرفاق صور البطاقة الوطنية (الأمام والخلف) ورخصة الثقة (الأمام) وصورة سيارة الأجرة"
+            if (taxiPhotoBase64.isNullOrBlank()) {
+                _onboardingError.value = "يرجى إرفاق صورة واضحة لسيارة الأجرة تبين رقم المأذونية"
                 return
             }
         }
         viewModelScope.launch {
             _isBusy.value = true
             _onboardingError.value = null
-            val normalizedInputPhone = MoroccanPhoneHelper.toE164(phone)
-            val normalizedAuthPhone = MoroccanPhoneHelper.toE164(initialPhoneNumber)
-            val isPhoneVerifiedByAuth = initialPhoneNumber.isNotBlank() &&
-                normalizedInputPhone.isNotBlank() &&
-                normalizedInputPhone == normalizedAuthPhone
+            val hasValidPhone = trimmedPhone.isNotEmpty() && MoroccanPhoneHelper.isValid(trimmedPhone)
+            val savedPhone = if (hasValidPhone) MoroccanPhoneHelper.toE164(trimmedPhone) else trimmedPhone
             repository.createConfirmedProfile(
                 displayName = displayName,
                 email = initialEmail,
-                phone = if (isPhoneVerifiedByAuth) normalizedAuthPhone else phone,
+                phone = savedPhone,
                 role = role,
                 taxiType = taxiType,
                 taxiNumber = taxiNumber,
@@ -886,14 +886,17 @@ class TaxiViewModel(
                 cinBackBase64 = cinBackBase64,
                 trustLicenseBase64 = trustLicenseBase64,
                 taxiPhotoBase64 = taxiPhotoBase64,
-                phoneConfirmed = isPhoneVerifiedByAuth
+                phoneConfirmed = hasValidPhone,
+                agrementNumber = agrementNumber,
+                trustLicenseExpiry = trustLicenseExpiry,
+                insuranceExpiry = insuranceExpiry
             ).onSuccess {
                 _selectedTab.value = TaxiTab.RADAR
                 emitMessage(
                     when {
                         role == UserRole.PASSENGER -> "مرحباً بك! يمكنك الآن رؤية السائقين وطلب رحلتك"
                         isAdmin -> "مرحباً بك في حساب الإدارة!"
-                        else -> "تم إرسال طلبك ووثائقك بنجاح — بانتظار موافقة مسؤول التطبيق"
+                        else -> "تم إرسال طلبك وصورة سيارة الأجرة بنجاح — بانتظار موافقة مسؤول التطبيق"
                     }
                 )
             }.onFailure {
@@ -915,15 +918,32 @@ class TaxiViewModel(
         cinFrontBase64: String?,
         cinBackBase64: String?,
         trustLicenseBase64: String?,
-        taxiPhotoBase64: String?
+        taxiPhotoBase64: String?,
+        agrementNumber: String = "",
+        trustLicenseExpiry: String = "",
+        insuranceExpiry: String = ""
     ) {
+        val trimmedPhone = phone.trim()
+        if (trimmedPhone.isNotEmpty() && !MoroccanPhoneHelper.isValid(trimmedPhone)) {
+            emitMessage("يرجى إدخال رقم هاتف مغربي صحيح (مثال: 0612345678)")
+            return
+        }
+        val existing = (myDriverApplication.value as? UiState.Success)?.data
+        if (taxiNumber.trim().isEmpty()) {
+            emitMessage("يرجى إدخال رقم المأذونية")
+            return
+        }
+        if (taxiPhotoBase64.isNullOrBlank() && existing?.hasTaxiPhoto != true) {
+            emitMessage("يرجى إرفاق صورة واضحة لسيارة الأجرة تبين رقم المأذونية")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
-            val existing = (myDriverApplication.value as? UiState.Success)?.data
             val effectiveTaxiType = existing?.let { TaxiType.safeValueOf(it.taxiType) } ?: taxiType
+            val savedPhone = if (trimmedPhone.isNotEmpty()) MoroccanPhoneHelper.toE164(trimmedPhone) else ""
             repository.submitDriverApplication(
                 displayName = displayName,
-                phone = phone,
+                phone = savedPhone,
                 email = initialEmail,
                 taxiType = effectiveTaxiType,
                 taxiNumber = taxiNumber,
@@ -933,9 +953,12 @@ class TaxiViewModel(
                 cinBackBase64 = cinBackBase64,
                 trustLicenseBase64 = trustLicenseBase64,
                 taxiPhotoBase64 = taxiPhotoBase64,
-                existingApp = existing
+                existingApp = existing,
+                agrementNumber = agrementNumber,
+                trustLicenseExpiry = trustLicenseExpiry,
+                insuranceExpiry = insuranceExpiry
             ).onSuccess {
-                emitMessage("تم إرسال وثائقك بنجاح! طلبك الآن قيد مراجعة الإدارة")
+                emitMessage("تم إرسال بياناتك وصورة سيارة الأجرة بنجاح! طلبك الآن قيد مراجعة الإدارة")
             }.onFailure {
                 emitMessage(friendlyFirestoreErrorMessage(it))
             }
@@ -1379,6 +1402,11 @@ class TaxiViewModel(
         online: Boolean,
         phoneConfirmed: Boolean? = null
     ) {
+        val trimmedPhone = phone.trim()
+        if (trimmedPhone.isNotEmpty() && !MoroccanPhoneHelper.isValid(trimmedPhone)) {
+            emitMessage("يرجى إدخال رقم هاتف مغربي صحيح (مثال: 0612345678 أو +212612345678)")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             val effectiveTaxiType = lockedDriverTaxiType.value ?: taxiType
@@ -1393,7 +1421,10 @@ class TaxiViewModel(
                 online = online,
                 canGoOnline = isDriverApproved.value
             )
-            val phoneRes = repository.updatePrivatePhone(phone, initialEmail, phoneConfirmed)
+            val hasValidPhone = trimmedPhone.isNotEmpty() && MoroccanPhoneHelper.isValid(trimmedPhone)
+            val savedPhone = if (hasValidPhone) MoroccanPhoneHelper.toE164(trimmedPhone) else trimmedPhone
+            val resolvedConfirmed = phoneConfirmed ?: hasValidPhone
+            val phoneRes = repository.updatePrivatePhone(savedPhone, initialEmail, resolvedConfirmed)
             if (profileRes.isSuccess && phoneRes.isSuccess) {
                 emitMessage("تم حفظ البيانات بنجاح")
             } else {
@@ -1424,7 +1455,7 @@ class TaxiViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updatePrivatePhone(clean, initialEmail, phoneConfirmed = true)
+            repository.updatePrivatePhone(MoroccanPhoneHelper.toE164(clean), initialEmail, phoneConfirmed = true)
                 .onSuccess { emitMessage("تم تأكيد وحفظ رقم هاتفك بنجاح") }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
             _isBusy.value = false
@@ -1460,6 +1491,9 @@ class TaxiViewModel(
             repository.updateRideStatus(ride.id, RideStatus.CANCELLED)
                 .onSuccess {
                     emitMessage("انتهت مدة الطلب (5 دقائق) — يمكنك إرسال طلب جديد في أي وقت")
+                }
+                .onFailure {
+                    expiredCancelRequestedIds.remove(ride.id)
                 }
         }
     }

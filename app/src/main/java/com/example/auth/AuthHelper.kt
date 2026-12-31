@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -25,9 +26,6 @@ import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -36,7 +34,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -140,6 +137,8 @@ fun attemptAutoSignIn(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: NoCredentialException) {
+            onUnauthenticated()
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -182,6 +181,8 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (_: NoCredentialException) {
+            onAuthError("لا يوجد حساب Google متاح على هذا الجهاز حالياً. أضف حساباً أو استخدم البريد الإلكتروني.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -276,114 +277,6 @@ suspend fun reloadAndCheckEmailVerified(): Result<Boolean> {
         throw e
     } catch (e: Exception) {
         Log.e("Auth", "Reload user failed", e)
-        Result.failure(Exception(translateFirebaseAuthError(e)))
-    }
-}
-
-fun sendPhoneOtp(
-    context: Context,
-    phoneE164: String,
-    resendToken: PhoneAuthProvider.ForceResendingToken? = null,
-    onCodeSent: (verificationId: String, token: PhoneAuthProvider.ForceResendingToken) -> Unit,
-    onAutoVerified: () -> Unit,
-    onError: (String) -> Unit,
-    scope: CoroutineScope
-): kotlinx.coroutines.Job? {
-    val activity = context.findActivity()
-    if (activity == null || activity.isFinishing || activity.isDestroyed) {
-        onError("تعذر بدء التحقق برقم الهاتف بدون نافذة النشاط النشطة.")
-        return null
-    }
-    val completed = java.util.concurrent.atomic.AtomicBoolean(false)
-    val timeoutJob = scope.launch {
-        kotlinx.coroutines.delay(30_000L)
-        if (completed.compareAndSet(false, true)) {
-            Log.w("Auth", "Phone OTP timed out after 30s for $phoneE164")
-            onError(
-                "انتهت مهلة انتظار رمز SMS (30 ثانية). تحقق من:\n" +
-                    "• تفعيل Phone في Firebase Console ← Authentication\n" +
-                    "• تفعيل السماح للمغرب (+212) في SMS region policy\n" +
-                    "• إضافة بصمة SHA-1 و SHA-256 للـ APK وتفعيل خطة Blaze لإرسال SMS الحقيقي"
-            )
-        }
-    }
-
-    val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-        override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-            if (!completed.compareAndSet(false, true)) return
-            timeoutJob.cancel()
-            scope.launch {
-                try {
-                    Firebase.auth.signInWithCredential(credential).await()
-                    onAutoVerified()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e("Auth", "Phone auto-verification sign-in failed", e)
-                    onError(translateFirebaseAuthError(e))
-                }
-            }
-        }
-
-        override fun onVerificationFailed(e: FirebaseException) {
-            if (!completed.compareAndSet(false, true)) return
-            timeoutJob.cancel()
-            Log.e("Auth", "Phone verification failed: ${e.message}", e)
-            onError(translateFirebaseAuthError(e))
-        }
-
-        override fun onCodeSent(
-            verificationId: String,
-            token: PhoneAuthProvider.ForceResendingToken
-        ) {
-            if (!completed.compareAndSet(false, true)) return
-            timeoutJob.cancel()
-            Log.d("Auth", "Phone OTP code sent for $phoneE164")
-            onCodeSent(verificationId, token)
-        }
-
-        override fun onCodeAutoRetrievalTimeOut(verificationId: String) {
-            if (completed.compareAndSet(false, true)) {
-                timeoutJob.cancel()
-                onError("انتهت مهلة الاسترداد التلقائي. يرجى إعادة المحاولة أو التحقق من إعدادات Phone في Firebase.")
-            }
-        }
-    }
-
-    return try {
-        val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
-            .setPhoneNumber(phoneE164)
-            .setTimeout(60L, TimeUnit.SECONDS)
-            .setActivity(activity)
-            .setCallbacks(callbacks)
-        if (resendToken != null) {
-            builder.setForceResendingToken(resendToken)
-        }
-        Log.d("Auth", "Starting PhoneAuthProvider.verifyPhoneNumber for $phoneE164")
-        PhoneAuthProvider.verifyPhoneNumber(builder.build())
-        timeoutJob
-    } catch (e: Exception) {
-        if (completed.compareAndSet(false, true)) {
-            timeoutJob.cancel()
-            Log.e("Auth", "verifyPhoneNumber threw synchronously", e)
-            onError(translateFirebaseAuthError(e))
-        }
-        null
-    }
-}
-
-suspend fun verifyPhoneOtp(
-    verificationId: String,
-    code: String
-): Result<Unit> {
-    return try {
-        val credential = PhoneAuthProvider.getCredential(verificationId, code.trim())
-        Firebase.auth.signInWithCredential(credential).await()
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.e("Auth", "Phone OTP sign-in failed", e)
         Result.failure(Exception(translateFirebaseAuthError(e)))
     }
 }

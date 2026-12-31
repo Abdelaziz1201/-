@@ -198,6 +198,9 @@ service cloud.firestore {
              isOptionalString(data, 'email', 120) &&
              data.taxiType in ['PETIT', 'GRAND'] &&
              data.taxiNumber is string && data.taxiNumber.size() >= 1 && data.taxiNumber.size() <= 20 &&
+             isOptionalString(data, 'agrementNumber', 30) &&
+             isOptionalString(data, 'trustLicenseExpiry', 20) &&
+             isOptionalString(data, 'insuranceExpiry', 20) &&
              isOptionalString(data, 'vehicleModel', 50) &&
              isOptionalString(data, 'preferredZone', 50) &&
              data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
@@ -684,7 +687,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'driverId', 'displayName', 'phone', 'email', 'taxiType',
-                         'taxiNumber', 'vehicleModel', 'preferredZone', 'status',
+                         'taxiNumber', 'agrementNumber', 'trustLicenseExpiry', 'insuranceExpiry',
+                         'vehicleModel', 'preferredZone', 'status',
                          'hasCinFront', 'hasCinBack', 'hasTrustLicense', 'hasTaxiPhoto',
                          'submittedAt', 'updatedAt'
                        ]) &&
@@ -704,6 +708,7 @@ service cloud.firestore {
                           incoming().hasTaxiPhoto is bool &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'displayName', 'phone', 'email', 'taxiNumber',
+                            'agrementNumber', 'trustLicenseExpiry', 'insuranceExpiry',
                             'vehicleModel', 'preferredZone', 'status',
                             'hasCinFront', 'hasCinBack', 'hasTrustLicense', 'hasTaxiPhoto',
                             'submittedAt', 'updatedAt'

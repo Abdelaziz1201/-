@@ -150,8 +150,10 @@ object RideNotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(ride.id.hashCode(), notification)
+        } catch (_: SecurityException) {
+            // Permission may be revoked concurrently by user
         }
     }
 
@@ -195,8 +197,10 @@ object RideNotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(("sos_$alertId").hashCode(), notification)
+        } catch (_: SecurityException) {
+            // Permission may be revoked concurrently by user
         }
     }
 

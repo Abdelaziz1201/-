@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Firestore data models and metadata annotations safe under R8/ProGuard
+-keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault
+-keep class com.example.data.** { *; }
+

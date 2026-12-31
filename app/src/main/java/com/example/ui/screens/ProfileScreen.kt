@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Star
@@ -48,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,6 +66,7 @@ import com.example.data.UserRole
 import com.example.i18n.tr
 import com.example.location.GeoPoint
 import com.example.media.DriverDocImageHelper
+import com.example.ui.components.openPrivacyPolicy
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -116,6 +119,7 @@ fun ProfileScreen(
     ) -> Unit,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     var destination by remember { mutableStateOf(ProfileDestination.MENU) }
     val activeRole = UserRole.safeValueOf(profile?.role)
     val brand = TaxiNadorThemeExtras.brandColors
@@ -342,6 +346,14 @@ fun ProfileScreen(
                     label = tr("المساعدة والدعم", "Assistance", "Support"),
                     testTag = "menu_item_support",
                     onClick = { destination = ProfileDestination.SUPPORT }
+                )
+            }
+            item {
+                ProfileMenuRow(
+                    icon = Icons.Outlined.Policy,
+                    label = tr("سياسة الخصوصية", "Politique de confidentialité", "Privacy Policy"),
+                    testTag = "menu_item_privacy_policy",
+                    onClick = { openPrivacyPolicy(context) }
                 )
             }
             item {
