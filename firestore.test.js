@@ -431,3 +431,185 @@ test("Only verified admin can publish app releases and broadcasts; signed-in use
     userDb.collection("appConfig").doc("broadcast").update({ active: false, updatedAt: now })
   );
 });
+
+test("Profile avatar and confirmed phone fields are owner-only", async () => {
+  const userDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    userDb.collection("users").doc(PASSENGER_UID).set({
+      userId: PASSENGER_UID,
+      displayName: "مريم",
+      role: "PASSENGER",
+      taxiType: "PETIT",
+      online: false,
+      avatarBase64: "data_compact_jpeg_base64_placeholder",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    userDb.collection("users").doc(PASSENGER_UID).collection("private").doc("info").set({
+      userId: PASSENGER_UID,
+      phone: "+212612345678",
+      phoneConfirmed: true,
+      phoneConfirmedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Active-ride contact sharing is restricted strictly to passenger and assigned driver", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_contact").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "كريم",
+      pickupArea: "ساحة التحرير",
+      dropoffArea: "كورنيش الناظور",
+      pickupKey: "CENTRE",
+      dropoffKey: "CORNICHE",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 2.0,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_contact").update({
+      status: "ACCEPTED",
+      assignedDriverId: DRIVER_UID,
+      assignedDriverName: "رشيد",
+      assignedTaxiNumber: "88",
+      agreedFareDh: 15,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  const contactRef = passengerDb.collection("rideRequests").doc("ride_contact").collection("contact").doc("passenger");
+  await assertSucceeds(
+    contactRef.set({
+      rideId: "ride_contact",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      passengerPhone: "+212612345678",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_contact").collection("contact").doc("passenger").get()
+  );
+  await assertFails(
+    otherDb.collection("rideRequests").doc("ride_contact").collection("contact").doc("passenger").get()
+  );
+});
+
+test("Ride ratings are immutable and only allowed by passenger on COMPLETED rides", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_rate").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "ياسين",
+      pickupArea: "حي المطار",
+      dropoffArea: "مرجان الناظور",
+      pickupKey: "HAY_EL_MATAR",
+      dropoffKey: "MARJANE",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 3.1,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_rate").update({
+      status: "ACCEPTED",
+      assignedDriverId: DRIVER_UID,
+      assignedDriverName: "سعيد",
+      assignedTaxiNumber: "19",
+      agreedFareDh: 15,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+  // Cannot rate before COMPLETED
+  await assertFails(
+    passengerDb.collection("rideRatings").doc("ride_rate").set({
+      rideId: "ride_rate",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      rating: 5,
+      comment: "ممتاز",
+      createdAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_rate").update({
+      status: "COMPLETED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    passengerDb.collection("rideRatings").doc("ride_rate").set({
+      rideId: "ride_rate",
+      passengerId: PASSENGER_UID,
+      driverId: DRIVER_UID,
+      rating: 5,
+      comment: "سائق محترم وسريع",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+  // Immutable
+  await assertFails(
+    passengerDb.collection("rideRatings").doc("ride_rate").update({ rating: 3 })
+  );
+  await assertSucceeds(driverDb.collection("rideRatings").doc("ride_rate").get());
+});
+
+test("Lost items board is readable by signed-in users and editable only by owner", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    passengerDb.collection("lostItems").doc("item_1").set({
+      reporterId: PASSENGER_UID,
+      reporterName: "فاطمة",
+      reporterRole: "PASSENGER",
+      title: "محفظة سوداء",
+      category: "WALLET",
+      description: "نسيتها في المقعد الخلفي لطاكسي صغير",
+      area: "كورنيش الناظور",
+      rideDateLabel: "اليوم مساء",
+      contactHint: "تواصل معي عبر المحفظة",
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(otherDb.collection("lostItems").get());
+  await assertFails(
+    otherDb.collection("lostItems").doc("item_1").update({ status: "FOUND", updatedAt: now })
+  );
+  await assertSucceeds(
+    passengerDb.collection("lostItems").doc("item_1").update({ status: "FOUND", updatedAt: now })
+  );
+  await assertFails(otherDb.collection("lostItems").doc("item_1").delete());
+  await assertSucceeds(passengerDb.collection("lostItems").doc("item_1").delete());
+});

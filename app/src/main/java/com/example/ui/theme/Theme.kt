@@ -133,8 +133,7 @@ fun TaxiNadorTheme(
     val brandColors = if (darkTheme) DarkBrandColors else LightBrandColors
 
     CompositionLocalProvider(
-        LocalTaxiBrandColors provides brandColors,
-        LocalLayoutDirection provides LayoutDirection.Rtl
+        LocalTaxiBrandColors provides brandColors
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -75,6 +75,50 @@ object DriverDocImageHelper {
             }
         }
 
+    suspend fun compressAvatarToBase64(context: Context, uri: Uri): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                val maxDim = 256
+                val maxBase64 = 180_000
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                val rawW = boundsOpts.outWidth
+                val rawH = boundsOpts.outHeight
+                if (rawW <= 0 || rawH <= 0) return@withContext null
+
+                var sampleSize = 1
+                while (max(rawW / sampleSize, rawH / sampleSize) > maxDim * 2) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: return@withContext null
+
+                val rotated = applyExifOrientation(context, uri, rawBitmap)
+                val scaled = scaleDownIfNeeded(rotated, maxDim)
+
+                var quality = 78
+                var encoded = ""
+                while (quality >= 38) {
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    if (encoded.length <= maxBase64) break
+                    quality -= 10
+                }
+                if (scaled !== rotated) scaled.recycle()
+                if (rotated !== rawBitmap) rotated.recycle()
+                rawBitmap.recycle()
+
+                encoded.takeIf { it.isNotEmpty() && it.length <= maxBase64 }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     fun decodeBase64ToImageBitmap(base64: String?): ImageBitmap? {
         if (base64.isNullOrBlank()) return null
         return try {

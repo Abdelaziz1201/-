@@ -106,6 +106,7 @@ data class UserProfile(
     val vehicleModel: String = "",
     val preferredZone: String = "وسط المدينة والكورنيش",
     val online: Boolean = true,
+    val avatarBase64: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -117,6 +118,8 @@ data class PrivateUserInfo(
     val userId: String = "",
     val phone: String = "",
     val email: String = "",
+    val phoneConfirmed: Boolean = false,
+    @ServerTimestamp val phoneConfirmedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -307,5 +310,96 @@ data class AdminBroadcast(
     val actionLabel: String = "",
     val active: Boolean = false,
     val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+const val RIDE_REQUEST_TTL_MS: Long = 5 * 60 * 1000L // 5 minutes maximum active OPEN ride duration
+
+object MoroccanPhoneHelper {
+    private val moroccanRegex = Regex("^(\\+212|0)(5|6|7)\\d{8}$")
+
+    fun normalize(raw: String): String {
+        val cleaned = raw.trim().replace(" ", "").replace("-", "").replace(".", "")
+        return when {
+            cleaned.startsWith("00212") -> "+212" + cleaned.removePrefix("00212")
+            cleaned.startsWith("212") && cleaned.length == 12 -> "+$cleaned"
+            else -> cleaned
+        }
+    }
+
+    fun isValid(raw: String): Boolean {
+        val norm = normalize(raw)
+        return norm.isNotEmpty() && moroccanRegex.matches(norm)
+    }
+
+    fun toDialUri(raw: String): String {
+        val norm = normalize(raw)
+        return "tel:$norm"
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RideRating(
+    @DocumentId val id: String = "",
+    val rideId: String = "",
+    val passengerId: String = "",
+    val driverId: String = "",
+    val rating: Long = 5L,
+    val comment: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+enum class LostItemCategory(val labelAr: String, val labelFr: String, val labelEn: String) {
+    PHONE("هاتف", "Téléphone", "Phone"),
+    WALLET("محفظة / نقود", "Portefeuille", "Wallet"),
+    BAG("حقيبة", "Sac", "Bag"),
+    KEYS("مفاتيح", "Clés", "Keys"),
+    DOCUMENTS("وثائق", "Documents", "Documents"),
+    OTHER("أغراض أخرى", "Autre", "Other");
+
+    companion object {
+        fun safeValueOf(raw: String?): LostItemCategory =
+            entries.firstOrNull { it.name == raw } ?: OTHER
+    }
+}
+
+enum class LostItemStatus(val labelAr: String, val labelFr: String, val labelEn: String) {
+    OPEN("مفتوح", "Ouvert", "Open"),
+    FOUND("تم العثور", "Retrouvé", "Found"),
+    CLOSED("مغلق", "Fermé", "Closed");
+
+    companion object {
+        fun safeValueOf(raw: String?): LostItemStatus =
+            entries.firstOrNull { it.name == raw } ?: OPEN
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class LostItemReport(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val reporterName: String = "",
+    val reporterRole: String = UserRole.PASSENGER.name,
+    val title: String = "",
+    val category: String = LostItemCategory.OTHER.name,
+    val description: String = "",
+    val area: String = "",
+    val rideDateLabel: String = "",
+    val contactHint: String = "",
+    val status: String = LostItemStatus.OPEN.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class RideContactInfo(
+    @DocumentId val id: String = "",
+    val rideId: String = "",
+    val passengerId: String = "",
+    val driverId: String = "",
+    val passengerPhone: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

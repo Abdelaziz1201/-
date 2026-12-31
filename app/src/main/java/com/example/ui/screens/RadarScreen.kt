@@ -76,6 +76,13 @@ import com.example.ui.components.RouteTimeline
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
 
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.ui.graphics.Color
+import com.example.i18n.tr
+import com.example.ui.components.RideCountdownBadge
+import com.example.ui.components.isRideExpired
+
 @Composable
 fun RadarScreen(
     profile: UserProfile?,
@@ -89,6 +96,9 @@ fun RadarScreen(
     isBusy: Boolean,
     currentUserId: String,
     userLocation: GeoPoint?,
+    driverRatingStats: Map<String, Pair<Double, Int>> = emptyMap(),
+    onAutoCancelExpiredRide: (RideRequest) -> Unit = {},
+    onOpenLostFound: () -> Unit = {},
     onLocationDetected: (GeoPoint) -> Unit,
     onLocationMessage: (String) -> Unit,
     onSelectFilter: (TaxiFilter) -> Unit,
@@ -135,6 +145,7 @@ fun RadarScreen(
         }
     }
     val openRides = (openRidesState as? UiState.Success)?.data.orEmpty()
+        .filter { !isRideExpired(it) }
     val filteredRides = remember(openRides, taxiFilter) {
         when (taxiFilter) {
             TaxiFilter.ALL -> openRides
@@ -176,7 +187,25 @@ fun RadarScreen(
                     )
                 }
                 if (role == UserRole.DRIVER) {
-                    OnlineTogglePill(isOnline = isOnline, onToggle = onToggleOnline)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onOpenLostFound,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("radar_lost_found_shortcut")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Inventory2,
+                                contentDescription = tr("الضائعات", "Objets perdus", "Lost & Found"),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(10.dp).size(20.dp)
+                            )
+                        }
+                        OnlineTogglePill(isOnline = isOnline, onToggle = onToggleOnline)
+                    }
                 } else {
                     Surface(
                         onClick = { onSwitchRole(UserRole.DRIVER) },
@@ -383,6 +412,7 @@ fun RadarScreen(
                 item {
                     PassengerOpenRideCard(
                         ride = passengerOpenRide,
+                        onExpired = { onAutoCancelExpiredRide(passengerOpenRide) },
                         onIncreaseFare = {
                             onUpdateOpenRideOffer(
                                 passengerOpenRide.id,
@@ -426,6 +456,7 @@ fun RadarScreen(
                     items(pendingBids, key = { it.id }) { bid ->
                         IncomingBidCard(
                             bid = bid,
+                            driverRating = driverRatingStats[bid.driverId],
                             onAccept = { onPassengerAcceptBid(passengerOpenRide, bid) },
                             onReject = { onPassengerRejectBid(bid) }
                         )
@@ -696,17 +727,23 @@ private fun RideRequestCard(
                     }
                 }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${ride.offeredFareDh} د.م.",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
+                    RideCountdownBadge(ride = ride)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "${ride.offeredFareDh} د.م.",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -836,6 +873,7 @@ private fun RideRequestCard(
 @Composable
 private fun PassengerOpenRideCard(
     ride: RideRequest,
+    onExpired: () -> Unit = {},
     onIncreaseFare: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -855,7 +893,13 @@ private fun PassengerOpenRideCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TaxiTypeBadge(TaxiType.safeValueOf(ride.taxiType))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TaxiTypeBadge(TaxiType.safeValueOf(ride.taxiType))
+                    RideCountdownBadge(ride = ride, onExpired = onExpired)
+                }
                 Text(
                     text = "${ride.offeredFareDh} د.م.",
                     style = MaterialTheme.typography.headlineSmall,
@@ -894,6 +938,7 @@ private fun PassengerOpenRideCard(
 @Composable
 private fun IncomingBidCard(
     bid: RideBid,
+    driverRating: Pair<Double, Int>? = null,
     onAccept: () -> Unit,
     onReject: () -> Unit
 ) {
@@ -914,7 +959,28 @@ private fun IncomingBidCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(bid.driverName, style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(bid.driverName, style = MaterialTheme.typography.titleMedium)
+                        driverRating?.let { (avg, cnt) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "${"%.1f".format(avg)} ($cnt)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = buildString {
                             append(TaxiType.safeValueOf(bid.taxiType).labelAr)

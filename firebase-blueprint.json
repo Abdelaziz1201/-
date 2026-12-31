@@ -14,6 +14,7 @@
         "vehicleModel": { "type": "string", "description": "Vehicle make and model" },
         "preferredZone": { "type": "string", "description": "Preferred operating area in Nador" },
         "online": { "type": "boolean", "description": "Whether driver is currently accepting ride requests" },
+        "avatarBase64": { "type": "string", "description": "Optional compressed profile avatar JPEG as Base64" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
@@ -21,12 +22,14 @@
     },
     "PrivateUserInfo": {
       "title": "PrivateUserInfo",
-      "description": "Owner-only PII record (phone and email).",
+      "description": "Owner-only PII record (phone, confirmation flag, and email).",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "phone": { "type": "string" },
         "email": { "type": "string" },
+        "phoneConfirmed": { "type": "boolean" },
+        "phoneConfirmedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -210,6 +213,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["broadcastId", "title", "message", "targetAudience", "broadcastType", "active", "updatedBy", "updatedAt"]
+    },
+    "RideRating": {
+      "title": "RideRating",
+      "description": "Immutable passenger rating for a completed ride/driver.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string" },
+        "passengerId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rideId", "passengerId", "driverId", "rating", "createdAt"]
+    },
+    "LostItemReport": {
+      "title": "LostItemReport",
+      "description": "Non-PII lost and found item report shared between passengers and drivers.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "reporterRole": { "type": "string", "enum": ["DRIVER", "PASSENGER"] },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["PHONE", "WALLET", "BAG", "KEYS", "DOCUMENTS", "OTHER"] },
+        "description": { "type": "string" },
+        "area": { "type": "string" },
+        "rideDateLabel": { "type": "string" },
+        "contactHint": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "FOUND", "CLOSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reporterName", "reporterRole", "title", "category", "status", "createdAt", "updatedAt"]
+    },
+    "RideContactInfo": {
+      "title": "RideContactInfo",
+      "description": "Confirmed passenger phone shared strictly with assigned driver during an active ride.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string" },
+        "passengerId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "passengerPhone": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rideId", "passengerId", "driverId", "passengerPhone", "updatedAt"]
     }
   },
   "firestore": {
@@ -228,6 +278,10 @@
     "/rideRequests/{rideId}": {
       "schema": { "$ref": "#/entities/RideRequest" },
       "description": "Live ride requests in Nador visible while OPEN or to ride participants."
+    },
+    "/rideRequests/{rideId}/contact/{docId}": {
+      "schema": { "$ref": "#/entities/RideContactInfo" },
+      "description": "Active-ride confirmed passenger phone readable only by passenger and assigned driver."
     },
     "/rideBids/{bidId}": {
       "schema": { "$ref": "#/entities/RideBid" },
@@ -248,6 +302,14 @@
     "/rideRequests/{rideId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Participant-only immutable real-time chat messages during an active ride."
+    },
+    "/rideRatings/{rideId}": {
+      "schema": { "$ref": "#/entities/RideRating" },
+      "description": "Immutable passenger rating for a completed ride."
+    },
+    "/lostItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LostItemReport" },
+      "description": "Shared lost and found board for Nador taxi passengers and drivers."
     },
     "/appConfig/appRelease": {
       "schema": { "$ref": "#/entities/AppReleaseConfig" },

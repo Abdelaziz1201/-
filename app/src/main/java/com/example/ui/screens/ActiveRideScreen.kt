@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,9 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,20 +50,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BidStatus
 import com.example.data.ChatMessage
+import com.example.data.MoroccanPhoneHelper
 import com.example.data.OnlineDriver
 import com.example.data.RideBid
+import com.example.data.RideContactInfo
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.i18n.tr
 import com.example.location.GeoPoint
+import com.example.ui.components.EmergencySosDialog
 import com.example.ui.components.FocusedRoutePoints
 import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.RideChatBottomSheet
@@ -77,6 +87,10 @@ fun ActiveRideScreen(
     currentUserId: String = "",
     chatMessages: List<ChatMessage> = emptyList(),
     isSendingMessage: Boolean = false,
+    activeRideContact: RideContactInfo? = null,
+    driverRatingStats: Map<String, Pair<Double, Int>> = emptyMap(),
+    ratedRideIds: Set<String> = emptySet(),
+    onRequestRateRide: (RideRequest) -> Unit = {},
     onSendChatMessage: (RideRequest, String) -> Unit = { _, _ -> },
     userLocation: GeoPoint? = null,
     onLocationDetected: (GeoPoint) -> Unit = {},
@@ -85,9 +99,11 @@ fun ActiveRideScreen(
     onWithdrawBid: (RideBid) -> Unit,
     onGoToRadar: () -> Unit
 ) {
+    val context = LocalContext.current
     val role = UserRole.safeValueOf(profile?.role)
     val brand = TaxiNadorThemeExtras.brandColors
     var showChatSheet by remember { mutableStateOf(false) }
+    var showSosDialog by remember { mutableStateOf(false) }
 
     val activeRide = if (role == UserRole.DRIVER) {
         (driverRidesState as? UiState.Success)?.data
@@ -123,6 +139,63 @@ fun ActiveRideScreen(
         }
 
         if (activeRide == null) {
+            val unratedCompleted = if (role == UserRole.PASSENGER) {
+                (passengerRidesState as? UiState.Success)?.data.orEmpty()
+                    .firstOrNull {
+                        RideStatus.safeValueOf(it.status) == RideStatus.COMPLETED &&
+                            it.assignedDriverId.isNotBlank() &&
+                            !ratedRideIds.contains(it.id)
+                    }
+            } else null
+
+            if (unratedCompleted != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tr("قيّم رحلتك الأخيرة", "Évaluez votre dernière course", "Rate your last ride"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "${unratedCompleted.assignedDriverName.ifBlank { "طاكسي" }} • ${unratedCompleted.pickupArea} → ${unratedCompleted.dropoffArea}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = { onRequestRateRide(unratedCompleted) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("rate_last_ride_button")
+                            ) {
+                                Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("إضافة تقييم الآن", "Noter maintenant", "Rate now"), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 EmptyRidesCard(
                     title = "لا توجد رحلة نشطة",
@@ -304,6 +377,9 @@ fun ActiveRideScreen(
                                         else buildString {
                                             append("رقم الطاكسي: ")
                                             append(activeRide.assignedTaxiNumber.ifBlank { "—" })
+                                            driverRatingStats[activeRide.assignedDriverId]?.let { (avg, cnt) ->
+                                                append(" • ★ ${"%.1f".format(avg)} ($cnt)")
+                                            }
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -357,6 +433,66 @@ fun ActiveRideScreen(
                                     contentColor = Color.White
                                 ) {
                                     Text("${chatMessages.size}")
+                                }
+                            }
+                        }
+
+                        // Confirmed customer call + Driver Emergency SOS actions
+                        if (role == UserRole.DRIVER) {
+                            val passengerPhone = activeRideContact?.passengerPhone.orEmpty()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (passengerPhone.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = Intent(
+                                                Intent.ACTION_DIAL,
+                                                Uri.parse(MoroccanPhoneHelper.toDialUri(passengerPhone))
+                                            )
+                                            runCatching { context.startActivity(intent) }
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("call_passenger_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Phone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            tr("اتصال بالزبون", "Appeler client", "Call rider"),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { showSosDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("driver_sos_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        tr("طوارئ SOS", "Urgence SOS", "SOS"),
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
                                 }
                             }
                         }
@@ -489,6 +625,17 @@ fun ActiveRideScreen(
             isSending = isSendingMessage,
             onSendMessage = { text -> onSendChatMessage(activeRide, text) },
             onDismiss = { showChatSheet = false }
+        )
+    }
+
+    if (showSosDialog && activeRide != null) {
+        EmergencySosDialog(
+            driverName = profile?.displayName.orEmpty().ifBlank { "سائق" },
+            taxiNumber = profile?.taxiNumber.orEmpty(),
+            pickupArea = activeRide.pickupArea,
+            dropoffArea = activeRide.dropoffArea,
+            currentLocation = userLocation,
+            onDismiss = { showSosDialog = false }
         )
     }
 }

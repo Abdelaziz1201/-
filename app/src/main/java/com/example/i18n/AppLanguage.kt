@@ -8,6 +8,8 @@ import com.example.audio.RideSoundEvent
 import com.example.data.BroadcastAudience
 import com.example.data.BroadcastType
 import com.example.data.DriverApprovalStatus
+import com.example.data.LostItemCategory
+import com.example.data.LostItemStatus
 import com.example.data.RideStatus
 import com.example.data.TaxiType
 import com.example.data.UserRole
@@ -78,10 +80,17 @@ fun tr(ar: String, fr: String, en: String): String =
 fun TaxiTab.localizedLabel(lang: AppLanguage): String = when (this) {
     TaxiTab.RADAR -> lang.tr("الطلبات", "Demandes", "Rides")
     TaxiTab.ACTIVE -> lang.tr("رحلتي", "Course", "My Ride")
+    TaxiTab.LOST_FOUND -> lang.tr("الضائعات", "Objets", "Lost")
     TaxiTab.EARNINGS -> lang.tr("المداخيل", "Revenus", "Earnings")
     TaxiTab.ADMIN -> lang.tr("الإدارة", "Admin", "Admin")
     TaxiTab.PROFILE -> lang.tr("حسابي", "Profil", "Profile")
 }
+
+fun LostItemCategory.localizedLabel(lang: AppLanguage): String =
+    lang.tr(labelAr, labelFr, labelEn)
+
+fun LostItemStatus.localizedLabel(lang: AppLanguage): String =
+    lang.tr(labelAr, labelFr, labelEn)
 
 fun TaxiFilter.localizedLabel(lang: AppLanguage): String = when (this) {
     TaxiFilter.ALL -> lang.tr("الكل", "Tous", "All")

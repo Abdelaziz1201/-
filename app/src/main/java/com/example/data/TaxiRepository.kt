@@ -643,31 +643,65 @@ class TaxiRepository(
         }
     }
 
-    suspend fun updatePrivatePhone(phone: String, email: String): Result<Unit> {
+    suspend fun updateAvatarBase64(avatarBase64: String): Result<Unit> {
+        var docPath = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "avatarBase64" to avatarBase64,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePrivatePhone(
+        phone: String,
+        email: String,
+        phoneConfirmed: Boolean? = null
+    ): Result<Unit> {
         var docPath = "users/unknown/private/info"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid).collection("private").document("info")
             docPath = ref.path
+            val normalizedPhone = if (phone.isBlank()) "" else MoroccanPhoneHelper.normalize(phone).take(24)
             val snap = ref.get().await()
             if (snap.exists()) {
-                ref.update(
-                    mapOf(
-                        "phone" to phone.trim().take(24),
-                        "email" to email.trim().take(120),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "phone" to normalizedPhone,
+                    "email" to email.trim().take(120),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (phoneConfirmed != null) {
+                    updates["phoneConfirmed"] = phoneConfirmed
+                    if (phoneConfirmed) {
+                        updates["phoneConfirmedAt"] = FieldValue.serverTimestamp()
+                    }
+                }
+                ref.update(updates).await()
             } else {
-                ref.set(
-                    mapOf(
-                        "userId" to uid,
-                        "phone" to phone.trim().take(24),
-                        "email" to email.trim().take(120),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "phone" to normalizedPhone,
+                    "email" to email.trim().take(120),
+                    "phoneConfirmed" to (phoneConfirmed == true),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (phoneConfirmed == true) {
+                    payload["phoneConfirmedAt"] = FieldValue.serverTimestamp()
+                }
+                ref.set(payload).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1336,6 +1370,205 @@ class TaxiRepository(
     private fun isValidHttpsUrl(url: String): Boolean {
         val regex = Regex("^https://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+$")
         return regex.matches(url)
+    }
+
+    // ─── Active-Ride Confirmed Passenger Phone Sharing ───────────────────────
+
+    fun observeRidePassengerContact(
+        rideId: String,
+        currentUserId: String,
+        role: UserRole
+    ): Flow<RideContactInfo?> {
+        val filterField = if (role == UserRole.DRIVER) "driverId" else "passengerId"
+        return db.collection("rideRequests")
+            .document(rideId)
+            .collection("contact")
+            .whereEqualTo(filterField, currentUserId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RideContactInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .firstOrNull { it.id == "passenger" || it.passengerPhone.isNotBlank() }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(
+                    currentUserId,
+                    error,
+                    OperationType.LIST,
+                    "rideRequests/$rideId/contact?$filterField=$currentUserId"
+                )
+                throw error
+            }
+    }
+
+    suspend fun saveRidePassengerContact(
+        ride: RideRequest,
+        passengerPhone: String
+    ): Result<Unit> {
+        var docPath = "rideRequests/${ride.id}/contact/passenger"
+        return try {
+            val uid = requireUserId()
+            val normalized = MoroccanPhoneHelper.normalize(passengerPhone).take(24)
+            if (ride.id.isBlank() || ride.assignedDriverId.isBlank() || normalized.length < 9) {
+                return Result.success(Unit)
+            }
+            val ref = db.collection("rideRequests")
+                .document(ride.id)
+                .collection("contact")
+                .document("passenger")
+            docPath = ref.path
+            ref.set(
+                mapOf(
+                    "rideId" to ride.id,
+                    "passengerId" to uid,
+                    "driverId" to ride.assignedDriverId,
+                    "passengerPhone" to normalized,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ─── Ride Ratings (/rideRatings) ─────────────────────────────────────────
+
+    fun observeAllRideRatings(userId: String): Flow<List<RideRating>> =
+        db.collection("rideRatings")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RideRating::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.LIST, "rideRatings")
+                throw error
+            }
+
+    suspend fun submitRideRating(
+        ride: RideRequest,
+        stars: Int,
+        comment: String
+    ): Result<Unit> {
+        val docPath = "rideRatings/${ride.id}"
+        return try {
+            val uid = requireUserId()
+            require(ride.id.isNotBlank() && ride.assignedDriverId.isNotBlank()) {
+                "الرحلة غير مكتملة أو لا يوجد سائق مسجل"
+            }
+            val safeStars = stars.coerceIn(1, 5).toLong()
+            val cleanComment = comment.trim().take(300)
+            val payload = mutableMapOf<String, Any>(
+                "rideId" to ride.id,
+                "passengerId" to uid,
+                "driverId" to ride.assignedDriverId,
+                "rating" to safeStars,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanComment.isNotEmpty()) {
+                payload["comment"] = cleanComment
+            }
+            db.collection("rideRatings").document(ride.id).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ─── Lost & Found Board (/lostItems) ─────────────────────────────────────
+
+    fun observeLostItems(userId: String): Flow<List<LostItemReport>> =
+        db.collection("lostItems")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(LostItemReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.LIST, "lostItems")
+                throw error
+            }
+
+    suspend fun createLostItem(
+        reporterName: String,
+        reporterRole: UserRole,
+        title: String,
+        category: LostItemCategory,
+        description: String,
+        area: String,
+        rideDateLabel: String,
+        contactHint: String
+    ): Result<Unit> {
+        var docPath = "lostItems"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(80)
+            require(cleanTitle.isNotEmpty()) { "يرجى كتابة اسم الغرض المفقود" }
+            val ref = db.collection("lostItems").document()
+            docPath = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "reporterId" to uid,
+                "reporterName" to reporterName.trim().ifBlank { "مستخدم" }.take(60),
+                "reporterRole" to reporterRole.name,
+                "title" to cleanTitle,
+                "category" to category.name,
+                "status" to LostItemStatus.OPEN.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (description.isNotBlank()) payload["description"] = description.trim().take(400)
+            if (area.isNotBlank()) payload["area"] = area.trim().take(80)
+            if (rideDateLabel.isNotBlank()) payload["rideDateLabel"] = rideDateLabel.trim().take(60)
+            if (contactHint.isNotBlank()) payload["contactHint"] = contactHint.trim().take(80)
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLostItemStatus(itemId: String, nextStatus: LostItemStatus): Result<Unit> {
+        val docPath = "lostItems/$itemId"
+        return try {
+            requireUserId()
+            require(itemId.isNotBlank())
+            db.collection("lostItems").document(itemId).update(
+                mapOf(
+                    "status" to nextStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLostItem(itemId: String): Result<Unit> {
+        val docPath = "lostItems/$itemId"
+        return try {
+            requireUserId()
+            require(itemId.isNotBlank())
+            db.collection("lostItems").document(itemId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
     }
 
     private fun logStreamErrorIfActive(

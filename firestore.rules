@@ -79,6 +79,7 @@ service cloud.firestore {
              isOptionalString(data, 'licenseNumber', 30) &&
              isOptionalString(data, 'vehicleModel', 50) &&
              isOptionalString(data, 'preferredZone', 50) &&
+             isOptionalString(data, 'avatarBase64', 240000) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -87,6 +88,8 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              isOptionalString(data, 'phone', 24) &&
              isOptionalString(data, 'email', 120) &&
+             (!('phoneConfirmed' in data) || data.phoneConfirmed is bool) &&
+             (!('phoneConfirmedAt' in data) || data.phoneConfirmedAt == null || isValidTimestamp(data.phoneConfirmedAt)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -230,6 +233,40 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidRideRating(data, rideId) {
+      return data.rideId == rideId &&
+             isValidId(rideId) &&
+             data.passengerId is string && data.passengerId.size() >= 1 && data.passengerId.size() <= 128 &&
+             data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             isOptionalString(data, 'comment', 300) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidLostItem(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 60 &&
+             data.reporterRole in ['DRIVER', 'PASSENGER'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.category in ['PHONE', 'WALLET', 'BAG', 'KEYS', 'DOCUMENTS', 'OTHER'] &&
+             isOptionalString(data, 'description', 400) &&
+             isOptionalString(data, 'area', 80) &&
+             isOptionalString(data, 'rideDateLabel', 60) &&
+             isOptionalString(data, 'contactHint', 80) &&
+             data.status in ['OPEN', 'FOUND', 'CLOSED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRideContactInfo(data, rideId) {
+      return data.rideId == rideId &&
+             isValidId(rideId) &&
+             data.passengerId is string && data.passengerId.size() >= 1 && data.passengerId.size() <= 128 &&
+             data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.passengerPhone is string && data.passengerPhone.size() >= 9 && data.passengerPhone.size() <= 24 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // ─── /users/{userId} ─────────────────────────────────────────────────────
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -241,7 +278,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['userId', 'displayName', 'role', 'taxiType', 'online', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'role', 'taxiType', 'taxiNumber',
-                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'createdAt', 'updatedAt'
+                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'avatarBase64', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming());
 
@@ -252,12 +289,12 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'role', 'taxiType', 'taxiNumber',
-                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'updatedAt'
+                         'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'avatarBase64', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Strictly owner-only PII subcollection (phone, email)
+      // Strictly owner-only PII subcollection (phone, confirmation, email)
       match /private/{docId} {
         allow get: if isOwner(userId) && isValidId(docId);
         allow list: if isOwner(userId);
@@ -266,7 +303,7 @@ service cloud.firestore {
                          docId == 'info' &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'phone', 'email', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'phone', 'email', 'phoneConfirmed', 'phoneConfirmedAt', 'createdAt', 'updatedAt']) &&
                          isValidPrivateUserInfo(incoming());
 
         allow update: if isOwner(userId) &&
@@ -274,7 +311,7 @@ service cloud.firestore {
                          isValidPrivateUserInfo(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'phoneConfirmed', 'phoneConfirmedAt', 'updatedAt']);
 
         allow delete: if isOwner(userId) && docId == 'info';
       }
@@ -429,6 +466,41 @@ service cloud.firestore {
                          );
 
         allow update, delete: if false;
+      }
+
+      // Confirmed passenger phone shared strictly with assigned driver during an active ride
+      match /contact/{docId} {
+        allow get: if isSignedIn() &&
+                      isValidId(rideId) &&
+                      docId == 'passenger' && (
+                        existing().passengerId == request.auth.uid ||
+                        existing().driverId == request.auth.uid
+                      );
+
+        allow list: if isSignedIn() &&
+                       isValidId(rideId) && (
+                         resource.data.passengerId == request.auth.uid ||
+                         resource.data.driverId == request.auth.uid
+                       );
+
+        allow create, update: if isSignedIn() &&
+                                 isValidId(rideId) &&
+                                 docId == 'passenger' &&
+                                 incoming().keys().hasAll(['rideId', 'passengerId', 'driverId', 'passengerPhone', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['rideId', 'passengerId', 'driverId', 'passengerPhone', 'updatedAt']) &&
+                                 isValidRideContactInfo(incoming(), rideId) &&
+                                 incoming().passengerId == request.auth.uid &&
+                                 exists(/databases/$(database)/documents/rideRequests/$(rideId)) &&
+                                 get(/databases/$(database)/documents/rideRequests/$(rideId)).data.passengerId == request.auth.uid &&
+                                 get(/databases/$(database)/documents/rideRequests/$(rideId)).data.status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] &&
+                                 get(/databases/$(database)/documents/rideRequests/$(rideId)).data.assignedDriverId == incoming().driverId;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(rideId) &&
+                         docId == 'passenger' && (
+                           existing().passengerId == request.auth.uid ||
+                           existing().driverId == request.auth.uid
+                         );
       }
     }
 
@@ -609,6 +681,58 @@ service cloud.firestore {
       );
 
       allow delete: if isAdmin() && docId in ['appRelease', 'broadcast'];
+    }
+
+    // ─── /rideRatings/{rideId} ───────────────────────────────────────────────
+    // Immutable passenger ratings for completed rides, readable by signed-in users for averages.
+    match /rideRatings/{rideId} {
+      allow get: if isSignedIn() && isValidId(rideId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       incoming().passengerId == request.auth.uid &&
+                       incoming().keys().hasAll(['rideId', 'passengerId', 'driverId', 'rating', 'createdAt']) &&
+                       incoming().keys().hasOnly(['rideId', 'passengerId', 'driverId', 'rating', 'comment', 'createdAt']) &&
+                       isValidRideRating(incoming(), rideId) &&
+                       exists(/databases/$(database)/documents/rideRequests/$(rideId)) &&
+                       get(/databases/$(database)/documents/rideRequests/$(rideId)).data.status == 'COMPLETED' &&
+                       get(/databases/$(database)/documents/rideRequests/$(rideId)).data.passengerId == request.auth.uid &&
+                       get(/databases/$(database)/documents/rideRequests/$(rideId)).data.assignedDriverId == incoming().driverId;
+
+      allow update, delete: if false;
+    }
+
+    // ─── /lostItems/{itemId} ─────────────────────────────────────────────────
+    // Shared non-PII lost & found reports for passengers and drivers.
+    match /lostItems/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(itemId) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll(['reporterId', 'reporterName', 'reporterRole', 'title', 'category', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'reporterName', 'reporterRole', 'title', 'category',
+                         'description', 'area', 'rideDateLabel', 'contactHint', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidLostItem(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(itemId) &&
+                       existing().reporterId == request.auth.uid &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidLostItem(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'category', 'description', 'area', 'rideDateLabel', 'contactHint', 'status', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(itemId) && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
     }
   }
 }

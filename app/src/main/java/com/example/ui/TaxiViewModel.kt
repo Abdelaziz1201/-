@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,12 +15,20 @@ import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
 import com.example.data.EarningsEntry
+import com.example.data.LostItemCategory
+import com.example.data.LostItemReport
+import com.example.data.LostItemStatus
 import com.example.data.ManualTrip
+import com.example.data.MoroccanPhoneHelper
 import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
+import com.example.data.RIDE_REQUEST_TTL_MS
 import com.example.location.GeoPoint
+import com.example.notifications.RideNotificationHelper
 import com.example.data.PrivateUserInfo
 import com.example.data.RideBid
+import com.example.data.RideContactInfo
+import com.example.data.RideRating
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.TaxiRepository
@@ -49,6 +58,7 @@ import kotlinx.coroutines.launch
 enum class TaxiTab(val labelAr: String) {
     RADAR("الطلبات"),
     ACTIVE("رحلتي"),
+    LOST_FOUND("الضائعات"),
     EARNINGS("المداخيل"),
     ADMIN("الإدارة"),
     PROFILE("حسابي")
@@ -66,7 +76,8 @@ class TaxiViewModel(
     val currentUserId: String,
     private val initialDisplayName: String,
     private val initialEmail: String,
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(TaxiTab.RADAR)
@@ -116,6 +127,13 @@ class TaxiViewModel(
     private var lastSyncedRideLocation: GeoPoint? = null
     private var lastSyncedRideLocationMs: Long = 0L
     private var lastSyncedRideId: String? = null
+    private var hasLoadedInitialOpenRideAlerts = false
+    private val alertedOpenRideIds = mutableSetOf<String>()
+    private var sharedContactRideKey: String? = null
+    private val expiredCancelRequestedIds = mutableSetOf<String>()
+
+    private val _pendingRateRide = MutableStateFlow<RideRequest?>(null)
+    val pendingRateRide: StateFlow<RideRequest?> = _pendingRateRide.asStateFlow()
 
     val userProfile: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
@@ -214,6 +232,37 @@ class TaxiViewModel(
             .catchFirestore("observeManualTrips")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    val rideRatings: StateFlow<List<RideRating>> =
+        repository.observeAllRideRatings(currentUserId)
+            .catch { error ->
+                val fs = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fs == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing rideRatings", fs ?: error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val driverRatingStats: StateFlow<Map<String, Pair<Double, Int>>> =
+        rideRatings.map { list ->
+            list.groupBy { it.driverId }
+                .mapValues { (_, items) ->
+                    val avg = items.map { it.rating.toDouble() }.average()
+                    avg to items.size
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+
+    val ratedRideIds: StateFlow<Set<String>> =
+        rideRatings.map { list -> list.map { it.rideId }.toSet() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+
+    val lostItems: StateFlow<UiState<List<LostItemReport>>> =
+        repository.observeLostItems(currentUserId)
+            .map<List<LostItemReport>, UiState<List<LostItemReport>>> { UiState.Success(it) }
+            .catchFirestore("observeLostItems")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
     init {
         // Only publish drivers to /onlineDrivers after explicit admin approval
         viewModelScope.launch {
@@ -273,6 +322,11 @@ class TaxiViewModel(
                             RideStatus.IN_PROGRESS -> {
                                 emitSoundOnce(ride.id, RideSoundEvent.DEPARTURE)
                                 emitMessage("انطلقت رحلتك — طريق السلامة!")
+                            }
+                            RideStatus.COMPLETED -> {
+                                if (prevStatus != null && prevStatus.isActive && !ratedRideIds.value.contains(ride.id)) {
+                                    _pendingRateRide.value = ride
+                                }
                             }
                             else -> Unit
                         }
@@ -400,7 +454,96 @@ class TaxiViewModel(
                 }
             }
         }
+        // Keep active-ride confirmed passenger phone synced securely ONLY with the assigned driver
+        viewModelScope.launch {
+            combine(userProfile, privateInfo, passengerRides) { pState, infoState, paState ->
+                Triple(
+                    (pState as? UiState.Success)?.data,
+                    (infoState as? UiState.Success)?.data,
+                    (paState as? UiState.Success)?.data.orEmpty()
+                )
+            }.collect { (profile, info, rides) ->
+                if (profile == null || UserRole.safeValueOf(profile.role) != UserRole.PASSENGER) return@collect
+                if (info == null || !info.phoneConfirmed || !MoroccanPhoneHelper.isValid(info.phone)) return@collect
+                val active = rides.firstOrNull {
+                    RideStatus.safeValueOf(it.status).isActive && it.assignedDriverId.isNotBlank()
+                } ?: return@collect
+                val key = "${active.id}_${active.assignedDriverId}_${info.phone}"
+                if (key != sharedContactRideKey) {
+                    sharedContactRideKey = key
+                    repository.saveRidePassengerContact(active, info.phone)
+                }
+            }
+        }
+        // Background-alive local notifications for drivers when new unexpired OPEN rides arrive
+        viewModelScope.launch {
+            combine(
+                repository.observeUserProfile(currentUserId).catch { emit(null) },
+                repository.observeMyDriverApplication(currentUserId).catch { emit(null) },
+                repository.observeOpenRides(currentUserId).catch { emit(emptyList()) }
+            ) { profile, app, rides ->
+                Triple(profile, app, rides)
+            }.collect { (profile, app, rides) ->
+                val isDriver = profile != null && UserRole.safeValueOf(profile.role) == UserRole.DRIVER
+                val approved = isAdmin || (app != null && DriverApprovalStatus.safeValueOf(app.status) == DriverApprovalStatus.APPROVED)
+                val isOnline = profile?.online == true
+                if (!isDriver || !approved || !isOnline) {
+                    hasLoadedInitialOpenRideAlerts = false
+                    alertedOpenRideIds.clear()
+                    return@collect
+                }
+                val now = System.currentTimeMillis()
+                val freshOpen = rides.filter { ride ->
+                    val created = ride.createdAt?.toDate()?.time ?: now
+                    ride.passengerId != currentUserId &&
+                        (now - created) < RIDE_REQUEST_TTL_MS
+                }
+                if (!hasLoadedInitialOpenRideAlerts) {
+                    hasLoadedInitialOpenRideAlerts = true
+                    alertedOpenRideIds.clear()
+                    freshOpen.forEach { alertedOpenRideIds.add(it.id) }
+                    return@collect
+                }
+                freshOpen.forEach { ride ->
+                    if (alertedOpenRideIds.add(ride.id)) {
+                        appContext?.let { ctx ->
+                            RideNotificationHelper.showNewRideNotification(ctx, ride)
+                        }
+                        emitSoundOnce("newride_${ride.id}", RideSoundEvent.NEW_MESSAGE)
+                    }
+                }
+            }
+        }
     }
+
+    // Confirmed passenger phone for the active ride (readable strictly by passenger & assigned driver)
+    val activeRideContact: StateFlow<RideContactInfo?> =
+        combine(userProfile, driverRides, passengerRides) { pState, dState, paState ->
+            val role = UserRole.safeValueOf((pState as? UiState.Success)?.data?.role)
+            val rides = if (role == UserRole.DRIVER) {
+                (dState as? UiState.Success)?.data.orEmpty()
+            } else {
+                (paState as? UiState.Success)?.data.orEmpty()
+            }
+            val active = rides.firstOrNull { RideStatus.safeValueOf(it.status).isActive && it.assignedDriverId.isNotBlank() }
+            active?.let { it.id to role }
+        }
+            .flatMapLatest { pair ->
+                if (pair == null || pair.first.isBlank()) {
+                    flowOf(null)
+                } else {
+                    repository.observeRidePassengerContact(pair.first, currentUserId, pair.second)
+                        .catch { error ->
+                            val fs = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fs == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing ride contact", fs ?: error)
+                            emit(null)
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     // Combined driver earnings ledger (completed app rides + manual street-hail trips)
     val earningsEntries: StateFlow<List<EarningsEntry>> =
@@ -881,7 +1024,8 @@ class TaxiViewModel(
         vehicleModel: String,
         preferredZone: String,
         phone: String,
-        online: Boolean
+        online: Boolean,
+        phoneConfirmed: Boolean? = null
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -896,13 +1040,122 @@ class TaxiViewModel(
                 online = online,
                 canGoOnline = isDriverApproved.value
             )
-            val phoneRes = repository.updatePrivatePhone(phone, initialEmail)
+            val phoneRes = repository.updatePrivatePhone(phone, initialEmail, phoneConfirmed)
             if (profileRes.isSuccess && phoneRes.isSuccess) {
-                emitMessage("تم حفظ بيانات السائق بنجاح")
+                emitMessage("تم حفظ البيانات بنجاح")
             } else {
                 val err = profileRes.exceptionOrNull() ?: phoneRes.exceptionOrNull()
                 if (err != null) emitMessage(friendlyFirestoreErrorMessage(err))
             }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAvatarPhoto(base64: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateAvatarBase64(base64)
+                .onSuccess {
+                    emitMessage(if (base64.isBlank()) "تمت إزالة الصورة الشخصية" else "تم تحديث الصورة الشخصية بنجاح")
+                }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun confirmCustomerPhone(phone: String) {
+        val clean = phone.trim()
+        if (!MoroccanPhoneHelper.isValid(clean)) {
+            emitMessage("يرجى إدخال رقم مغربي صحيح (مثال: 0612345678 أو +212612345678)")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updatePrivatePhone(clean, initialEmail, phoneConfirmed = true)
+                .onSuccess { emitMessage("تم تأكيد وحفظ رقم هاتفك بنجاح") }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun requestRateRide(ride: RideRequest) {
+        _pendingRateRide.value = ride
+    }
+
+    fun dismissRateDialog() {
+        _pendingRateRide.value = null
+    }
+
+    fun submitRideRating(ride: RideRequest, stars: Int, comment: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.submitRideRating(ride, stars, comment)
+                .onSuccess {
+                    _pendingRateRide.value = null
+                    emitMessage("شكراً لك! تم تسجيل تقييمك بنجاح")
+                }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun autoCancelExpiredRide(ride: RideRequest) {
+        if (RideStatus.safeValueOf(ride.status) != RideStatus.OPEN) return
+        if (ride.passengerId != currentUserId) return
+        if (!expiredCancelRequestedIds.add(ride.id)) return
+        viewModelScope.launch {
+            repository.updateRideStatus(ride.id, RideStatus.CANCELLED)
+                .onSuccess {
+                    emitMessage("انتهت مدة الطلب (5 دقائق) — يمكنك إرسال طلب جديد في أي وقت")
+                }
+        }
+    }
+
+    fun createLostItem(
+        title: String,
+        category: LostItemCategory,
+        description: String,
+        area: String,
+        rideDateLabel: String,
+        contactHint: String
+    ) {
+        val profile = currentProfileOrDefault()
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.createLostItem(
+                reporterName = profile.displayName,
+                reporterRole = UserRole.safeValueOf(profile.role),
+                title = title,
+                category = category,
+                description = description,
+                area = area,
+                rideDateLabel = rideDateLabel,
+                contactHint = contactHint
+            ).onSuccess {
+                emitMessage("تم نشر بلاغ الضائعات بنجاح")
+            }.onFailure {
+                emitMessage(friendlyFirestoreErrorMessage(it))
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateLostItemStatus(itemId: String, status: LostItemStatus) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateLostItemStatus(itemId, status)
+                .onSuccess { emitMessage("تم تحديث حالة البلاغ") }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteLostItem(itemId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteLostItem(itemId)
+                .onSuccess { emitMessage("تم حذف البلاغ") }
+                .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
             _isBusy.value = false
         }
     }

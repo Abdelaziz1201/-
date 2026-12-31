@@ -1,10 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -18,11 +23,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalTaxi
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Payments
@@ -63,6 +70,7 @@ import com.example.audio.RideSoundEvent
 import com.example.audio.RideSoundManager
 import com.example.auth.signOut
 import com.example.location.LocationHelper
+import com.example.notifications.RideNotificationHelper
 import com.example.data.AdminConfig
 import com.example.data.DriverApprovalStatus
 import com.example.data.TaxiRepository
@@ -73,6 +81,7 @@ import com.example.ui.TaxiViewModel
 import com.example.ui.components.AdminBroadcastDialog
 import com.example.ui.components.AppReleaseUpdateDialog
 import com.example.ui.components.AppUpdatePrefs
+import com.example.ui.components.RideRatingDialog
 import com.example.ui.components.appliesToRole
 import com.example.ui.components.isNewerReleaseAvailable
 import com.example.ui.components.openSafeHttpsUrl
@@ -81,6 +90,7 @@ import com.example.ui.screens.AdminApprovalScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DriverVerificationScreen
 import com.example.ui.screens.EarningsScreen
+import com.example.ui.screens.LostFoundScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RadarScreen
@@ -91,6 +101,8 @@ import com.example.i18n.AppLanguageManager
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.localizedLabel
 import com.example.i18n.tr
+import com.example.ui.theme.AppThemeManager
+import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.TaxiNadorTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -101,15 +113,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLanguageManager.ensureLoaded(this)
+        AppThemeManager.ensureLoaded(this)
+        RideNotificationHelper.ensureChannel(this)
         enableEdgeToEdge()
         setContent {
             val currentLang by AppLanguageManager.language.collectAsStateWithLifecycle()
+            val themeMode by AppThemeManager.themeMode.collectAsStateWithLifecycle()
+            val darkTheme = when (themeMode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
             val layoutDirection = if (currentLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
             CompositionLocalProvider(
                 LocalAppLanguage provides currentLang,
                 LocalLayoutDirection provides layoutDirection
             ) {
-                TaxiNadorTheme {
+                TaxiNadorTheme(darkTheme = darkTheme) {
                     TaxiNadorAppRoot()
                 }
             }
@@ -174,7 +194,8 @@ private fun AuthenticatedTaxiApp(
                     currentUserId = currentUserId,
                     initialDisplayName = displayName,
                     initialEmail = email,
-                    isAdmin = isAdmin
+                    isAdmin = isAdmin,
+                    appContext = app.applicationContext
                 )
             }
         }
@@ -205,6 +226,16 @@ private fun AuthenticatedTaxiApp(
     val earningsEntries by viewModel.earningsEntries.collectAsStateWithLifecycle()
     val appRelease by viewModel.appRelease.collectAsStateWithLifecycle()
     val adminBroadcast by viewModel.adminBroadcast.collectAsStateWithLifecycle()
+    val driverRatingStats by viewModel.driverRatingStats.collectAsStateWithLifecycle()
+    val ratedRideIds by viewModel.ratedRideIds.collectAsStateWithLifecycle()
+    val lostItemsState by viewModel.lostItems.collectAsStateWithLifecycle()
+    val activeRideContact by viewModel.activeRideContact.collectAsStateWithLifecycle()
+    val pendingRateRide by viewModel.pendingRateRide.collectAsStateWithLifecycle()
+    val themeMode by AppThemeManager.themeMode.collectAsStateWithLifecycle()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Gracefully continue whether granted or denied */ }
 
     var dismissedBroadcastId by remember(context) {
         mutableStateOf(AppUpdatePrefs.getDismissedBroadcastId(context))
@@ -318,11 +349,24 @@ private fun AuthenticatedTaxiApp(
     val activeRole = UserRole.safeValueOf(profile?.role)
     val visibleTabs = remember(isAdmin, activeRole) {
         TaxiTab.entries.filter { tab ->
-            (tab != TaxiTab.ADMIN || isAdmin) &&
-                (tab != TaxiTab.EARNINGS || activeRole == UserRole.DRIVER)
+            when (tab) {
+                TaxiTab.ADMIN -> isAdmin
+                TaxiTab.EARNINGS -> activeRole == UserRole.DRIVER
+                TaxiTab.LOST_FOUND -> activeRole == UserRole.PASSENGER
+                else -> true
+            }
         }
     }
     val needsDriverVerification = activeRole == UserRole.DRIVER && !isDriverApproved
+
+    LaunchedEffect(activeRole, isDriverApproved) {
+        if (activeRole == UserRole.DRIVER && isDriverApproved &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !RideNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(activeRole, selectedTab) {
         if (activeRole != UserRole.DRIVER && selectedTab == TaxiTab.EARNINGS) {
@@ -447,6 +491,9 @@ private fun AuthenticatedTaxiApp(
                                     isBusy = isBusy,
                                     currentUserId = currentUserId,
                                     userLocation = userLocation,
+                                    driverRatingStats = driverRatingStats,
+                                    onAutoCancelExpiredRide = viewModel::autoCancelExpiredRide,
+                                    onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
                                     onLocationDetected = viewModel::updateUserLocation,
                                     onLocationMessage = viewModel::showMessage,
                                     onSelectFilter = viewModel::selectFilter,
@@ -488,6 +535,10 @@ private fun AuthenticatedTaxiApp(
                                     currentUserId = currentUserId,
                                     chatMessages = activeRideMessages,
                                     isSendingMessage = isSendingMessage,
+                                    activeRideContact = activeRideContact,
+                                    driverRatingStats = driverRatingStats,
+                                    ratedRideIds = ratedRideIds,
+                                    onRequestRateRide = viewModel::requestRateRide,
                                     onSendChatMessage = viewModel::sendChatMessage,
                                     userLocation = userLocation,
                                     onLocationDetected = viewModel::updateUserLocation,
@@ -497,6 +548,16 @@ private fun AuthenticatedTaxiApp(
                                     onGoToRadar = { viewModel.selectTab(TaxiTab.RADAR) }
                                 )
                             }
+
+                            TaxiTab.LOST_FOUND -> LostFoundScreen(
+                                itemsState = lostItemsState,
+                                currentUserId = currentUserId,
+                                isAdmin = isAdmin,
+                                isBusy = isBusy,
+                                onCreateReport = viewModel::createLostItem,
+                                onUpdateStatus = viewModel::updateLostItemStatus,
+                                onDeleteItem = viewModel::deleteLostItem
+                            )
 
                             TaxiTab.EARNINGS -> if (activeRole == UserRole.DRIVER) {
                                 EarningsScreen(
@@ -536,6 +597,8 @@ private fun AuthenticatedTaxiApp(
                                 },
                                 appRelease = appRelease,
                                 hasActiveBroadcast = activeBroadcastForRole != null,
+                                themeMode = themeMode,
+                                onSelectThemeMode = { mode -> AppThemeManager.setThemeMode(context, mode) },
                                 onCheckUpdate = {
                                     if (isNewerReleaseAvailable(appRelease)) {
                                         forceShowReleaseDialog = true
@@ -550,6 +613,10 @@ private fun AuthenticatedTaxiApp(
                                     }
                                 },
                                 onOpenBroadcast = { forceShowBroadcastDialog = true },
+                                onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
+                                onSaveAvatar = viewModel::saveAvatarPhoto,
+                                onConfirmPhone = viewModel::confirmCustomerPhone,
+                                onShowMessage = viewModel::showMessage,
                                 isBusy = isBusy,
                                 onSaveProfile = viewModel::saveDriverProfile,
                                 onSignOut = {
@@ -599,11 +666,23 @@ private fun AuthenticatedTaxiApp(
             }
         )
     }
+
+    pendingRateRide?.let { rideToRate ->
+        RideRatingDialog(
+            ride = rideToRate,
+            isBusy = isBusy,
+            onSubmit = { stars, comment ->
+                viewModel.submitRideRating(rideToRate, stars, comment)
+            },
+            onDismiss = viewModel::dismissRateDialog
+        )
+    }
 }
 
 private fun tabIcon(tab: TaxiTab, selected: Boolean) = when (tab) {
     TaxiTab.RADAR -> if (selected) Icons.Rounded.LocalTaxi else Icons.Outlined.LocalTaxi
     TaxiTab.ACTIVE -> if (selected) Icons.Rounded.Navigation else Icons.Outlined.Navigation
+    TaxiTab.LOST_FOUND -> if (selected) Icons.Rounded.Inventory2 else Icons.Outlined.Inventory2
     TaxiTab.EARNINGS -> if (selected) Icons.Rounded.Payments else Icons.Outlined.Payments
     TaxiTab.ADMIN -> if (selected) Icons.Rounded.AdminPanelSettings else Icons.Outlined.AdminPanelSettings
     TaxiTab.PROFILE -> if (selected) Icons.Rounded.AccountCircle else Icons.Outlined.AccountCircle
