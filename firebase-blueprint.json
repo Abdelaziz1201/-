@@ -142,14 +142,15 @@
         "preferredZone": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
         "adminNote": { "type": "string" },
-        "hasCin": { "type": "boolean" },
-        "hasProCard": { "type": "boolean" },
+        "hasCinFront": { "type": "boolean" },
+        "hasCinBack": { "type": "boolean" },
         "hasTrustLicense": { "type": "boolean" },
+        "hasTaxiPhoto": { "type": "boolean" },
         "submittedAt": { "type": "string", "format": "date-time" },
         "reviewedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["driverId", "displayName", "taxiType", "taxiNumber", "status", "hasCin", "hasProCard", "hasTrustLicense", "submittedAt", "updatedAt"]
+      "required": ["driverId", "displayName", "taxiType", "taxiNumber", "status", "hasCinFront", "hasCinBack", "hasTrustLicense", "hasTaxiPhoto", "submittedAt", "updatedAt"]
     },
     "DriverDocImage": {
       "title": "DriverDocImage",
@@ -157,7 +158,7 @@
       "type": "object",
       "properties": {
         "driverId": { "type": "string" },
-        "docType": { "type": "string", "enum": ["cin", "proCard", "trustLicense"] },
+        "docType": { "type": "string", "enum": ["cinFront", "cinBack", "trustLicense", "taxiPhoto"] },
         "imageBase64": { "type": "string" },
         "mimeType": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }

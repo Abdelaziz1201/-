@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
@@ -53,10 +52,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Lock
+import com.example.R
 import com.example.data.DriverDocType
 import com.example.data.NadorLocations
 import com.example.data.TaxiType
 import com.example.data.UserRole
+import com.example.i18n.tr
 import com.example.ui.components.DriverDocCaptureCard
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -76,9 +78,10 @@ fun OnboardingScreen(
         taxiNumber: String,
         vehicleModel: String,
         preferredZone: String,
-        cinBase64: String?,
-        proCardBase64: String?,
-        trustLicenseBase64: String?
+        cinFrontBase64: String?,
+        cinBackBase64: String?,
+        trustLicenseBase64: String?,
+        taxiPhotoBase64: String?
     ) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -87,22 +90,28 @@ fun OnboardingScreen(
     var displayName by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
     var phone by remember { mutableStateOf("") }
     var role by remember { mutableStateOf(UserRole.PASSENGER) }
-    var taxiType by remember { mutableStateOf(TaxiType.PETIT) }
+    var selectedTaxiType by remember { mutableStateOf<TaxiType?>(null) }
     var taxiNumber by remember { mutableStateOf("") }
     var vehicleModel by remember { mutableStateOf("Dacia Logan") }
     var preferredZone by remember { mutableStateOf(NadorLocations.operatingZones.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
 
-    var cinBase64 by remember { mutableStateOf<String?>(null) }
-    var proCardBase64 by remember { mutableStateOf<String?>(null) }
+    var cinFrontBase64 by remember { mutableStateOf<String?>(null) }
+    var cinBackBase64 by remember { mutableStateOf<String?>(null) }
     var trustLicenseBase64 by remember { mutableStateOf<String?>(null) }
+    var taxiPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var localDocError by remember { mutableStateOf<String?>(null) }
 
-    val driverDocsComplete = role != UserRole.DRIVER || isAdminAccount || (
-        taxiNumber.trim().isNotEmpty() &&
-            !cinBase64.isNullOrBlank() &&
-            !proCardBase64.isNullOrBlank() &&
-            !trustLicenseBase64.isNullOrBlank()
+    val driverDocsComplete = role != UserRole.DRIVER || (
+        selectedTaxiType != null && (
+            isAdminAccount || (
+                taxiNumber.trim().isNotEmpty() &&
+                    !cinFrontBase64.isNullOrBlank() &&
+                    !cinBackBase64.isNullOrBlank() &&
+                    !trustLicenseBase64.isNullOrBlank() &&
+                    !taxiPhotoBase64.isNullOrBlank()
+                )
+            )
         )
 
     Box(
@@ -247,37 +256,64 @@ fun OnboardingScreen(
 
                     AnimatedVisibility(visible = role == UserRole.DRIVER) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = tr(
+                                    "اختر صنف سيارة الأجرة (إلزامي) *",
+                                    "Choisissez la catégorie de taxi (obligatoire) *",
+                                    "Choose your taxi class (required) *"
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                TaxiType.entries.forEach { type ->
-                                    val selected = taxiType == type
-                                    Surface(
-                                        onClick = { taxiType = type },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (selected) {
-                                            if (type == TaxiType.PETIT) brand.petitRedContainer else brand.grandTealContainer
-                                        } else MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = if (type == TaxiType.PETIT) Icons.Rounded.LocalTaxi else Icons.Rounded.DirectionsCar,
-                                                contentDescription = null,
-                                                tint = if (selected) {
-                                                    if (type == TaxiType.PETIT) brand.petitRed else brand.grandTeal
-                                                } else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(type.labelAr, style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
+                                TaxiCategoryCard(
+                                    label = tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                                    imageRes = R.drawable.img_petit_taxi_side_1798732350291,
+                                    selected = selectedTaxiType == TaxiType.PETIT,
+                                    onClick = { selectedTaxiType = TaxiType.PETIT },
+                                    testTag = "onboarding_taxi_petit",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TaxiCategoryCard(
+                                    label = tr("طاكسي كبير", "Grand Taxi", "Grand Taxi"),
+                                    imageRes = R.drawable.img_grand_taxi_side_1798732355264,
+                                    selected = selectedTaxiType == TaxiType.GRAND,
+                                    onClick = { selectedTaxiType = TaxiType.GRAND },
+                                    testTag = "onboarding_taxi_grand",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = brand.amberWarmContainer,
+                                border = BorderStroke(1.dp, brand.amberWarm.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = brand.amberWarm,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "مهم: لا يمكن تغيير صنف سيارة الأجرة بعد التسجيل، وستظهر لك فقط رحلات الصنف الذي تختاره.",
+                                            "Important : impossible de changer de catégorie après l'inscription. Vous ne verrez que les courses de votre catégorie.",
+                                            "Important: your taxi class cannot be changed after registration, and you will only see rides for your class."
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = brand.amberWarm
+                                    )
                                 }
                             }
 
@@ -346,24 +382,28 @@ fun OnboardingScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "لن يتم تفعيل حساب السائق تلقائياً. يرجى تصوير البطاقة الوطنية وبطاقة السائق المهني ورخصة الثقة مع ذكر رقم سيارة الأجرة.",
+                                    text = tr(
+                                        "لن يتم تفعيل حساب السائق تلقائياً. يرجى تصوير بطاقة التعريف (الأمام والخلف)، رخصة الثقة (الأمام)، وصورة واضحة لسيارة الأجرة مع رقمها.",
+                                        "Le compte chauffeur est vérifié par l'admin. Veuillez photographier la CIN (recto et verso), le permis de confiance (recto) et le taxi.",
+                                        "Driver accounts are verified by admin. Please photograph your ID (front & back), trust license (front), and your taxi."
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 DriverDocCaptureCard(
-                                    docType = DriverDocType.CIN,
-                                    imageBase64 = cinBase64,
+                                    docType = DriverDocType.CIN_FRONT,
+                                    imageBase64 = cinFrontBase64,
                                     onImageCaptured = {
-                                        cinBase64 = it
+                                        cinFrontBase64 = it
                                         localDocError = null
                                     },
                                     onError = { localDocError = it }
                                 )
                                 DriverDocCaptureCard(
-                                    docType = DriverDocType.PRO_CARD,
-                                    imageBase64 = proCardBase64,
+                                    docType = DriverDocType.CIN_BACK,
+                                    imageBase64 = cinBackBase64,
                                     onImageCaptured = {
-                                        proCardBase64 = it
+                                        cinBackBase64 = it
                                         localDocError = null
                                     },
                                     onError = { localDocError = it }
@@ -373,6 +413,15 @@ fun OnboardingScreen(
                                     imageBase64 = trustLicenseBase64,
                                     onImageCaptured = {
                                         trustLicenseBase64 = it
+                                        localDocError = null
+                                    },
+                                    onError = { localDocError = it }
+                                )
+                                DriverDocCaptureCard(
+                                    docType = DriverDocType.TAXI_PHOTO,
+                                    imageBase64 = taxiPhotoBase64,
+                                    onImageCaptured = {
+                                        taxiPhotoBase64 = it
                                         localDocError = null
                                     },
                                     onError = { localDocError = it }
@@ -405,13 +454,14 @@ fun OnboardingScreen(
                         displayName,
                         phone,
                         role,
-                        taxiType,
+                        selectedTaxiType ?: TaxiType.PETIT,
                         taxiNumber,
                         vehicleModel,
                         preferredZone,
-                        cinBase64,
-                        proCardBase64,
-                        trustLicenseBase64
+                        cinFrontBase64,
+                        cinBackBase64,
+                        trustLicenseBase64,
+                        taxiPhotoBase64
                     )
                 },
                 enabled = !isBusy && driverDocsComplete,

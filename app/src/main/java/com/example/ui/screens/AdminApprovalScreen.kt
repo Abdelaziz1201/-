@@ -408,9 +408,10 @@ private fun AdminApplicationCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                DocChip("بطاقة وطنية", app.hasCin)
-                DocChip("بطاقة مهنية", app.hasProCard)
-                DocChip("رخصة الثقة", app.hasTrustLicense)
+                DocChip(tr("تعريف (أمام)", "CIN (recto)", "ID (front)"), app.hasCinFront)
+                DocChip(tr("تعريف (خلف)", "CIN (verso)", "ID (back)"), app.hasCinBack)
+                DocChip(tr("رخصة الثقة (أمام)", "Confiance (recto)", "Trust (front)"), app.hasTrustLicense)
+                DocChip(tr("صورة الطاكسي", "Photo taxi", "Taxi photo"), app.hasTaxiPhoto)
             }
 
             Row(
@@ -548,17 +549,18 @@ private fun AdminReviewBottomSheet(
             } else {
                 DriverDocType.entries.forEach { docType ->
                     val base64 = docs?.get(docType)
+                    val docLabel = tr(docType.labelAr, docType.labelFr, docType.labelEn)
                     val bitmap = remember(base64) { DriverDocImageHelper.decodeBase64ToImageBitmap(base64) }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = docType.labelAr,
+                            text = docLabel,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap,
-                                contentDescription = docType.labelAr,
+                                contentDescription = docLabel,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxWidth()

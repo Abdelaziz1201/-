@@ -127,9 +127,10 @@ class TaxiRepository(
         taxiNumber: String,
         vehicleModel: String,
         preferredZone: String,
-        cinBase64: String?,
-        proCardBase64: String?,
+        cinFrontBase64: String?,
+        cinBackBase64: String?,
         trustLicenseBase64: String?,
+        taxiPhotoBase64: String?,
         existingApp: DriverApplication?
     ): Result<Unit> {
         var docPath = "driverApplications/unknown"
@@ -144,25 +145,30 @@ class TaxiRepository(
             val appRef = db.collection("driverApplications").document(uid)
             docPath = appRef.path
 
-            val hasCin = !cinBase64.isNullOrBlank() || (existingApp?.hasCin == true)
-            val hasProCard = !proCardBase64.isNullOrBlank() || (existingApp?.hasProCard == true)
+            val hasCinFront = !cinFrontBase64.isNullOrBlank() || (existingApp?.hasCinFront == true)
+            val hasCinBack = !cinBackBase64.isNullOrBlank() || (existingApp?.hasCinBack == true)
             val hasTrustLicense = !trustLicenseBase64.isNullOrBlank() || (existingApp?.hasTrustLicense == true)
+            val hasTaxiPhoto = !taxiPhotoBase64.isNullOrBlank() || (existingApp?.hasTaxiPhoto == true)
 
+            val effectiveTaxiType = existingApp?.let { TaxiType.safeValueOf(it.taxiType) } ?: taxiType
             val batch = db.batch()
             val appPayload = mutableMapOf<String, Any>(
                 "driverId" to uid,
                 "displayName" to safeName,
-                "taxiType" to taxiType.name,
                 "taxiNumber" to safeTaxiNumber,
                 "vehicleModel" to safeVehicle,
                 "preferredZone" to safeZone,
                 "status" to DriverApprovalStatus.PENDING.name,
-                "hasCin" to hasCin,
-                "hasProCard" to hasProCard,
+                "hasCinFront" to hasCinFront,
+                "hasCinBack" to hasCinBack,
                 "hasTrustLicense" to hasTrustLicense,
+                "hasTaxiPhoto" to hasTaxiPhoto,
                 "submittedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (existingApp == null) {
+                appPayload["taxiType"] = effectiveTaxiType.name
+            }
             if (phone.isNotBlank()) appPayload["phone"] = phone.trim().take(24)
             if (email.isNotBlank()) appPayload["email"] = email.trim().take(120)
 
@@ -174,9 +180,10 @@ class TaxiRepository(
 
             // Write each newly captured document image into its own owner+admin-only subdocument
             mapOf(
-                DriverDocType.CIN to cinBase64,
-                DriverDocType.PRO_CARD to proCardBase64,
-                DriverDocType.TRUST_LICENSE to trustLicenseBase64
+                DriverDocType.CIN_FRONT to cinFrontBase64,
+                DriverDocType.CIN_BACK to cinBackBase64,
+                DriverDocType.TRUST_LICENSE to trustLicenseBase64,
+                DriverDocType.TAXI_PHOTO to taxiPhotoBase64
             ).forEach { (docType, base64) ->
                 if (!base64.isNullOrBlank()) {
                     val docRef = appRef.collection("docs").document(docType.key)
@@ -197,19 +204,28 @@ class TaxiRepository(
             val userRef = db.collection("users").document(uid)
             val userSnap = userRef.get().await()
             if (userSnap.exists()) {
-                batch.update(
-                    userRef,
-                    mapOf(
-                        "displayName" to safeName,
-                        "role" to UserRole.DRIVER.name,
-                        "taxiType" to taxiType.name,
-                        "taxiNumber" to safeTaxiNumber,
-                        "vehicleModel" to safeVehicle,
-                        "preferredZone" to safeZone,
-                        "online" to false,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val existingRole = userSnap.getString("role")
+                val existingTaxiType = userSnap.getString("taxiType")
+                val lockedType = if (existingApp != null) {
+                    effectiveTaxiType.name
+                } else if (existingRole == UserRole.DRIVER.name && !existingTaxiType.isNullOrBlank()) {
+                    existingTaxiType
+                } else {
+                    effectiveTaxiType.name
+                }
+                val userUpdate = mutableMapOf<String, Any>(
+                    "displayName" to safeName,
+                    "role" to UserRole.DRIVER.name,
+                    "taxiNumber" to safeTaxiNumber,
+                    "vehicleModel" to safeVehicle,
+                    "preferredZone" to safeZone,
+                    "online" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (existingRole != UserRole.DRIVER.name && existingApp == null) {
+                    userUpdate["taxiType"] = lockedType
+                }
+                batch.update(userRef, userUpdate)
             }
             // Remove from live onlineDrivers until approved by admin
             batch.delete(db.collection("onlineDrivers").document(uid))
@@ -262,9 +278,10 @@ class TaxiRepository(
         vehicleModel: String,
         preferredZone: String,
         isAdminAccount: Boolean = false,
-        cinBase64: String? = null,
-        proCardBase64: String? = null,
-        trustLicenseBase64: String? = null
+        cinFrontBase64: String? = null,
+        cinBackBase64: String? = null,
+        trustLicenseBase64: String? = null,
+        taxiPhotoBase64: String? = null
     ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
@@ -323,9 +340,10 @@ class TaxiRepository(
                     "vehicleModel" to safeVehicle,
                     "preferredZone" to safeZone,
                     "status" to DriverApprovalStatus.PENDING.name,
-                    "hasCin" to !cinBase64.isNullOrBlank(),
-                    "hasProCard" to !proCardBase64.isNullOrBlank(),
+                    "hasCinFront" to !cinFrontBase64.isNullOrBlank(),
+                    "hasCinBack" to !cinBackBase64.isNullOrBlank(),
                     "hasTrustLicense" to !trustLicenseBase64.isNullOrBlank(),
+                    "hasTaxiPhoto" to !taxiPhotoBase64.isNullOrBlank(),
                     "submittedAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -334,9 +352,10 @@ class TaxiRepository(
                 batch.set(appRef, appPayload)
 
                 mapOf(
-                    DriverDocType.CIN to cinBase64,
-                    DriverDocType.PRO_CARD to proCardBase64,
-                    DriverDocType.TRUST_LICENSE to trustLicenseBase64
+                    DriverDocType.CIN_FRONT to cinFrontBase64,
+                    DriverDocType.CIN_BACK to cinBackBase64,
+                    DriverDocType.TRUST_LICENSE to trustLicenseBase64,
+                    DriverDocType.TAXI_PHOTO to taxiPhotoBase64
                 ).forEach { (docType, base64) ->
                     if (!base64.isNullOrBlank()) {
                         batch.set(
@@ -490,22 +509,31 @@ class TaxiRepository(
             val safeZone = preferredZone.trim().ifBlank { NadorLocations.operatingZones.first() }.take(50)
             val effectiveOnline = role == UserRole.DRIVER && online && canGoOnline
             val snap = ref.get().await()
+            val appSnap = db.collection("driverApplications").document(uid).get().await()
+            val isLocked = (snap.exists() && snap.getString("role") == UserRole.DRIVER.name) || appSnap.exists()
+            val lockedType = when {
+                appSnap.exists() && !appSnap.getString("taxiType").isNullOrBlank() ->
+                    TaxiType.safeValueOf(appSnap.getString("taxiType"))
+                snap.exists() && snap.getString("role") == UserRole.DRIVER.name ->
+                    TaxiType.safeValueOf(snap.getString("taxiType"))
+                else -> taxiType
+            }
             val batch = db.batch()
             if (snap.exists()) {
-                batch.update(
-                    ref,
-                    mapOf(
-                        "displayName" to safeName,
-                        "role" to role.name,
-                        "taxiType" to taxiType.name,
-                        "taxiNumber" to taxiNumber.trim().take(20),
-                        "licenseNumber" to licenseNumber.trim().take(30),
-                        "vehicleModel" to vehicleModel.trim().take(50),
-                        "preferredZone" to safeZone,
-                        "online" to effectiveOnline,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val updates = mutableMapOf<String, Any>(
+                    "displayName" to safeName,
+                    "role" to role.name,
+                    "taxiNumber" to taxiNumber.trim().take(20),
+                    "licenseNumber" to licenseNumber.trim().take(30),
+                    "vehicleModel" to vehicleModel.trim().take(50),
+                    "preferredZone" to safeZone,
+                    "online" to effectiveOnline,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!isLocked) {
+                    updates["taxiType"] = lockedType.name
+                }
+                batch.update(ref, updates)
             } else {
                 batch.set(
                     ref,
@@ -513,7 +541,7 @@ class TaxiRepository(
                         "userId" to uid,
                         "displayName" to safeName,
                         "role" to role.name,
-                        "taxiType" to taxiType.name,
+                        "taxiType" to lockedType.name,
                         "taxiNumber" to taxiNumber.trim().take(20),
                         "licenseNumber" to licenseNumber.trim().take(30),
                         "vehicleModel" to vehicleModel.trim().take(50),
@@ -530,7 +558,7 @@ class TaxiRepository(
                     buildOnlineDriverPayload(
                         uid = uid,
                         displayName = safeName,
-                        taxiType = taxiType,
+                        taxiType = lockedType,
                         taxiNumber = taxiNumber,
                         vehicleModel = vehicleModel,
                         preferredZone = safeZone,
@@ -784,17 +812,18 @@ class TaxiRepository(
 
     // ─── Ride Requests (Live Dispatch) ──────────────────────────────────────
 
-    // Aligned strictly with allow list: resource.data.status == 'OPEN'
-    fun observeOpenRides(userId: String): Flow<List<RideRequest>> =
+    // Aligned strictly with allow list: resource.data.status == 'OPEN' && driverMatchesRideTaxiType(uid, resource.data.taxiType)
+    fun observeOpenRides(userId: String, taxiType: TaxiType): Flow<List<RideRequest>> =
         db.collection("rideRequests")
             .whereEqualTo("status", RideStatus.OPEN.name)
+            .whereEqualTo("taxiType", taxiType.name)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(RideRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
             .catch { error ->
-                logStreamErrorIfActive(userId, error, OperationType.LIST, "rideRequests?status=OPEN")
+                logStreamErrorIfActive(userId, error, OperationType.LIST, "rideRequests?status=OPEN&taxiType=${taxiType.name}")
                 throw error
             }
 
@@ -914,6 +943,11 @@ class TaxiRepository(
         return try {
             val uid = requireUserId()
             require(ride.id.isNotBlank())
+            val rideTaxiType = TaxiType.safeValueOf(ride.taxiType)
+            val driverTaxiType = TaxiType.safeValueOf(driverProfile.taxiType)
+            require(rideTaxiType == driverTaxiType) {
+                "لا يمكن قبول طلب يخص صنف سيارة أجرة مختلف"
+            }
             val ref = db.collection("rideRequests").document(ride.id)
             docPath = ref.path
             ref.update(
@@ -1004,6 +1038,9 @@ class TaxiRepository(
             val existing = ref.get().await()
             val rideTaxiType = TaxiType.safeValueOf(ride.taxiType)
             val driverTaxiType = TaxiType.safeValueOf(driverProfile.taxiType)
+            require(rideTaxiType == driverTaxiType) {
+                "لا يمكن تقديم عرض لطلب يخص صنف سيارة أجرة مختلف"
+            }
             val minFare = maxOf(
                 NadorLocations.minFareDh(rideTaxiType),
                 NadorLocations.minFareDh(driverTaxiType)

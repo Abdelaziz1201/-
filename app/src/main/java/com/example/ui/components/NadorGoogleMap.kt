@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
 import com.example.data.RideRequest
@@ -49,6 +51,10 @@ fun NadorGoogleMap(
     userLocation: GeoPoint? = null,
     trackedDriverLocation: GeoPoint? = null,
     trackedDriverLabel: String? = null,
+    fullBleed: Boolean = false,
+    hideLegend: Boolean = false,
+    hideGpsChip: Boolean = false,
+    bottomOverlayPadding: Dp = 10.dp,
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationError: (String) -> Unit = {}
 ) {
@@ -64,6 +70,10 @@ fun NadorGoogleMap(
         userLocation = userLocation,
         trackedDriverLocation = trackedDriverLocation,
         trackedDriverLabel = trackedDriverLabel,
+        fullBleed = fullBleed,
+        hideLegend = hideLegend,
+        hideGpsChip = hideGpsChip,
+        bottomOverlayPadding = bottomOverlayPadding,
         onLocationDetected = onLocationDetected,
         onLocationError = onLocationError
     )

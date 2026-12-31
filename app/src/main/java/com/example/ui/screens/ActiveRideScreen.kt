@@ -437,9 +437,55 @@ fun ActiveRideScreen(
                             }
                         }
 
-                        // Confirmed customer call + Driver Emergency SOS actions
+                        // Confirmed customer phone (strictly visible ONLY after ride acceptance while active) + Driver Emergency SOS
                         if (role == UserRole.DRIVER) {
-                            val passengerPhone = activeRideContact?.passengerPhone.orEmpty()
+                            val passengerPhone = if (status.isActive) {
+                                activeRideContact?.passengerPhone.orEmpty()
+                            } else {
+                                ""
+                            }
+                            if (passengerPhone.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = brand.emeraldOnline.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, brand.emeraldOnline.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("accepted_passenger_phone_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Phone,
+                                            contentDescription = null,
+                                            tint = brand.emeraldOnline,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tr(
+                                                    "رقم هاتف الراكب (بعد قبول الرحلة)",
+                                                    "Téléphone du passager (course acceptée)",
+                                                    "Passenger phone (ride accepted)"
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = passengerPhone,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = brand.emeraldOnline
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)

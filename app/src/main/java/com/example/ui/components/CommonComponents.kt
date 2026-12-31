@@ -365,6 +365,10 @@ fun CustomBidBottomSheet(
 @Composable
 fun CreateRideBottomSheet(
     initialUserLocation: com.example.location.GeoPoint? = null,
+    prefillPickup: com.example.data.NadorLandmark? = null,
+    prefillDropoff: com.example.data.NadorLandmark? = null,
+    prefillTaxiType: TaxiType? = null,
+    prefillPassengers: Int = 1,
     onLocationDetected: (com.example.location.GeoPoint) -> Unit = {},
     onDismiss: () -> Unit,
     onCreateRide: (
@@ -388,20 +392,24 @@ fun CreateRideBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val brand = TaxiNadorThemeExtras.brandColors
 
-    val defaultPickup = remember { NadorLocations.all[0] }
-    val defaultDropoff = remember { NadorLocations.all[1] }
+    val defaultPickup = remember(prefillPickup) { prefillPickup ?: NadorLocations.all[0] }
+    val defaultDropoff = remember(prefillDropoff) { prefillDropoff ?: NadorLocations.all[1] }
 
-    var pickupText by remember { mutableStateOf(defaultPickup.nameAr) }
-    var pickupKey by remember { mutableStateOf(defaultPickup.key) }
-    var pickupLat by remember { mutableStateOf<Double?>(defaultPickup.lat) }
-    var pickupLng by remember { mutableStateOf<Double?>(defaultPickup.lng) }
-    var pickupStatus by remember { mutableStateOf<String?>(null) }
+    var pickupText by remember(defaultPickup.key) { mutableStateOf(defaultPickup.nameAr) }
+    var pickupKey by remember(defaultPickup.key) { mutableStateOf(defaultPickup.key) }
+    var pickupLat by remember(defaultPickup.key) { mutableStateOf<Double?>(defaultPickup.lat) }
+    var pickupLng by remember(defaultPickup.key) { mutableStateOf<Double?>(defaultPickup.lng) }
+    var pickupStatus by remember(defaultPickup.key) {
+        mutableStateOf<String?>(if (prefillPickup != null) "✓ معلم محدد على الخريطة" else null)
+    }
 
-    var dropoffText by remember { mutableStateOf(defaultDropoff.nameAr) }
-    var dropoffKey by remember { mutableStateOf(defaultDropoff.key) }
-    var dropoffLat by remember { mutableStateOf<Double?>(defaultDropoff.lat) }
-    var dropoffLng by remember { mutableStateOf<Double?>(defaultDropoff.lng) }
-    var dropoffStatus by remember { mutableStateOf<String?>(null) }
+    var dropoffText by remember(defaultDropoff.key) { mutableStateOf(defaultDropoff.nameAr) }
+    var dropoffKey by remember(defaultDropoff.key) { mutableStateOf(defaultDropoff.key) }
+    var dropoffLat by remember(defaultDropoff.key) { mutableStateOf<Double?>(defaultDropoff.lat) }
+    var dropoffLng by remember(defaultDropoff.key) { mutableStateOf<Double?>(defaultDropoff.lng) }
+    var dropoffStatus by remember(defaultDropoff.key) {
+        mutableStateOf<String?>(if (prefillDropoff != null) "✓ معلم محدد على الخريطة" else null)
+    }
 
     var isLocatingGps by remember { mutableStateOf(false) }
     var isGeocodingDropoff by remember { mutableStateOf(false) }
@@ -409,8 +417,8 @@ fun CreateRideBottomSheet(
     var pickupMenuExpanded by remember { mutableStateOf(false) }
     var dropoffMenuExpanded by remember { mutableStateOf(false) }
 
-    var taxiType by remember { mutableStateOf(TaxiType.PETIT) }
-    var passengers by remember { mutableIntStateOf(1) }
+    var taxiType by remember(prefillTaxiType) { mutableStateOf(prefillTaxiType ?: TaxiType.PETIT) }
+    var passengers by remember(prefillPassengers) { mutableIntStateOf(prefillPassengers.coerceIn(1, 6)) }
 
     val distanceKm = remember(pickupLat, pickupLng, dropoffLat, dropoffLng, pickupKey, dropoffKey) {
         val pLat = pickupLat
@@ -516,7 +524,7 @@ fun CreateRideBottomSheet(
     }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (initialUserLocation != null && pickupText == defaultPickup.nameAr) {
+        if (prefillPickup == null && initialUserLocation != null && pickupText == defaultPickup.nameAr) {
             applyGpsLocation(initialUserLocation)
         }
     }

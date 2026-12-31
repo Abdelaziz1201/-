@@ -231,6 +231,8 @@ private fun AuthenticatedTaxiApp(
     val lostItemsState by viewModel.lostItems.collectAsStateWithLifecycle()
     val activeRideContact by viewModel.activeRideContact.collectAsStateWithLifecycle()
     val pendingRateRide by viewModel.pendingRateRide.collectAsStateWithLifecycle()
+    val lockedDriverTaxiType by viewModel.lockedDriverTaxiType.collectAsStateWithLifecycle()
+    val isDriverTaxiTypeLocked by viewModel.isDriverTaxiTypeLocked.collectAsStateWithLifecycle()
     val themeMode by AppThemeManager.themeMode.collectAsStateWithLifecycle()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -473,6 +475,7 @@ private fun AuthenticatedTaxiApp(
                                     profile = profile,
                                     application = myDriverApp,
                                     phoneFallback = privateInfo?.phone.orEmpty(),
+                                    isTaxiTypeLocked = isDriverTaxiTypeLocked,
                                     isBusy = isBusy,
                                     onSubmitApplication = viewModel::submitDriverVerification,
                                     onSwitchToPassenger = { viewModel.switchRole(UserRole.PASSENGER) },
@@ -491,9 +494,11 @@ private fun AuthenticatedTaxiApp(
                                     isBusy = isBusy,
                                     currentUserId = currentUserId,
                                     userLocation = userLocation,
+                                    lockedDriverTaxiType = lockedDriverTaxiType,
                                     driverRatingStats = driverRatingStats,
                                     onAutoCancelExpiredRide = viewModel::autoCancelExpiredRide,
                                     onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
+                                    onOpenProfile = { viewModel.selectTab(TaxiTab.PROFILE) },
                                     onLocationDetected = viewModel::updateUserLocation,
                                     onLocationMessage = viewModel::showMessage,
                                     onSelectFilter = viewModel::selectFilter,
@@ -519,6 +524,7 @@ private fun AuthenticatedTaxiApp(
                                     profile = profile,
                                     application = myDriverApp,
                                     phoneFallback = privateInfo?.phone.orEmpty(),
+                                    isTaxiTypeLocked = isDriverTaxiTypeLocked,
                                     isBusy = isBusy,
                                     onSubmitApplication = viewModel::submitDriverVerification,
                                     onSwitchToPassenger = { viewModel.switchRole(UserRole.PASSENGER) },
@@ -595,6 +601,7 @@ private fun AuthenticatedTaxiApp(
                                     myDriverApp != null -> DriverApprovalStatus.safeValueOf(myDriverApp.status)
                                     else -> null
                                 },
+                                isTaxiTypeLocked = isDriverTaxiTypeLocked,
                                 appRelease = appRelease,
                                 hasActiveBroadcast = activeBroadcastForRole != null,
                                 themeMode = themeMode,

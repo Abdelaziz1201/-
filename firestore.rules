@@ -18,15 +18,33 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() &&
+             'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
              request.auth.token.email.lower() == 'abdelazizsekali93@gmail.com';
     }
 
     function isApprovedDriver(uid) {
-      return isAdmin() || (
-        exists(/databases/$(database)/documents/driverApplications/$(uid)) &&
-        get(/databases/$(database)/documents/driverApplications/$(uid)).data.status == 'APPROVED'
-      );
+      return (exists(/databases/$(database)/documents/driverApplications/$(uid)) &&
+              get(/databases/$(database)/documents/driverApplications/$(uid)).data.status == 'APPROVED') ||
+             isAdmin();
+    }
+
+    function driverMatchesRideTaxiType(uid, rideTaxiType) {
+      return (exists(/databases/$(database)/documents/driverApplications/$(uid)) &&
+              get(/databases/$(database)/documents/driverApplications/$(uid)).data.taxiType == rideTaxiType) ||
+             (isAdmin() &&
+              exists(/databases/$(database)/documents/users/$(uid)) &&
+              get(/databases/$(database)/documents/users/$(uid)).data.taxiType == rideTaxiType);
+    }
+
+    function isApprovedDriverForTaxiType(uid, rideTaxiType) {
+      return (exists(/databases/$(database)/documents/driverApplications/$(uid)) &&
+              get(/databases/$(database)/documents/driverApplications/$(uid)).data.status == 'APPROVED' &&
+              get(/databases/$(database)/documents/driverApplications/$(uid)).data.taxiType == rideTaxiType) ||
+             (isAdmin() &&
+              exists(/databases/$(database)/documents/users/$(uid)) &&
+              get(/databases/$(database)/documents/users/$(uid)).data.taxiType == rideTaxiType);
     }
 
     function isValidId(id) {
@@ -47,6 +65,10 @@ service cloud.firestore {
 
     function isOptionalString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
     }
 
     function isOptionalCoord(data, field, minVal, maxVal) {
@@ -180,9 +202,12 @@ service cloud.firestore {
              isOptionalString(data, 'preferredZone', 50) &&
              data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
              isOptionalString(data, 'adminNote', 250) &&
-             data.hasCin is bool &&
-             data.hasProCard is bool &&
-             data.hasTrustLicense is bool &&
+             isOptionalBool(data, 'hasCinFront') &&
+             isOptionalBool(data, 'hasCinBack') &&
+             isOptionalBool(data, 'hasTrustLicense') &&
+             isOptionalBool(data, 'hasTaxiPhoto') &&
+             isOptionalBool(data, 'hasCin') &&
+             isOptionalBool(data, 'hasProCard') &&
              isValidTimestamp(data.submittedAt) &&
              (!('reviewedAt' in data) || isValidTimestamp(data.reviewedAt)) &&
              isValidTimestamp(data.updatedAt);
@@ -191,7 +216,7 @@ service cloud.firestore {
     function isValidDriverDocImage(data, docType) {
       return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
              data.docType == docType &&
-             docType in ['cin', 'proCard', 'trustLicense'] &&
+             docType in ['cinFront', 'cinBack', 'trustLicense', 'taxiPhoto'] &&
              data.imageBase64 is string && data.imageBase64.size() >= 100 && data.imageBase64.size() <= 650000 &&
              data.mimeType == 'image/jpeg' &&
              isValidTimestamp(data.updatedAt);
@@ -287,6 +312,10 @@ service cloud.firestore {
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (
+                         !(existing().role == 'DRIVER' || exists(/databases/$(database)/documents/driverApplications/$(userId))) ||
+                         incoming().taxiType == existing().taxiType
+                       ) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'role', 'taxiType', 'taxiNumber',
                          'licenseNumber', 'vehicleModel', 'preferredZone', 'online', 'avatarBase64', 'updatedAt'
@@ -342,13 +371,14 @@ service cloud.firestore {
     // ─── /rideRequests/{rideId} ──────────────────────────────────────────────
     match /rideRequests/{rideId} {
       allow get: if isSignedIn() && isValidId(rideId) && (
-        existing().status == 'OPEN' ||
+        (existing().status == 'OPEN' && driverMatchesRideTaxiType(request.auth.uid, existing().taxiType)) ||
         existing().passengerId == request.auth.uid ||
-        ('assignedDriverId' in existing() && existing().assignedDriverId == request.auth.uid)
+        ('assignedDriverId' in existing() && existing().assignedDriverId == request.auth.uid) ||
+        isAdmin()
       );
 
       allow list: if isSignedIn() && (
-        resource.data.status == 'OPEN' ||
+        (resource.data.status == 'OPEN' && driverMatchesRideTaxiType(request.auth.uid, resource.data.taxiType)) ||
         resource.data.passengerId == request.auth.uid ||
         resource.data.assignedDriverId == request.auth.uid
       );
@@ -377,52 +407,50 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidId(rideId) &&
-                       isValidRideRequest(incoming()) &&
-                       incoming().passengerId == existing().passengerId &&
-                       incoming().createdAt == existing().createdAt &&
-                       !(existing().status in ['COMPLETED', 'CANCELLED']) && (
-                         // Action 1: Passenger updates offered fare/note while OPEN
-                         (existing().passengerId == request.auth.uid &&
-                          existing().status == 'OPEN' &&
-                          incoming().status == 'OPEN' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['offeredFareDh', 'note', 'updatedAt'])) ||
-                         // Action 2: Passenger cancels OPEN or ACCEPTED ride
-                         (existing().passengerId == request.auth.uid &&
-                          existing().status in ['OPEN', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED'] &&
-                          incoming().status == 'CANCELLED' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                         // Action 3: Passenger accepts a driver's bid while OPEN
-                         (existing().passengerId == request.auth.uid &&
-                          existing().status == 'OPEN' &&
-                          incoming().status == 'ACCEPTED' &&
-                          'assignedDriverId' in incoming() &&
-                          incoming().assignedDriverId.size() >= 1 &&
-                          'agreedFareDh' in incoming() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly([
+                       request.resource.data.passengerId == resource.data.passengerId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       !(resource.data.status in ['COMPLETED', 'CANCELLED']) && (
+                         (resource.data.passengerId == request.auth.uid && (
+                           // Action 1: Passenger updates offered fare/note while OPEN
+                           (resource.data.status == 'OPEN' &&
+                            request.resource.data.status == 'OPEN' &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offeredFareDh', 'note', 'updatedAt'])) ||
+                           // Action 2: Passenger cancels OPEN or active pre-pickup ride
+                           (resource.data.status in ['OPEN', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED'] &&
+                            request.resource.data.status == 'CANCELLED' &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                           // Action 3: Passenger accepts a driver's bid while OPEN
+                           (resource.data.status == 'OPEN' &&
+                            request.resource.data.status == 'ACCEPTED' &&
+                            'assignedDriverId' in request.resource.data &&
+                            request.resource.data.assignedDriverId.size() >= 1 &&
+                            'agreedFareDh' in request.resource.data &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
+                            ]))
+                         )) ||
+                         // Action 4: Approved driver instantly accepts an OPEN ride matching their registered taxiType
+                         (resource.data.status == 'OPEN' &&
+                          request.resource.data.status == 'ACCEPTED' &&
+                          request.resource.data.assignedDriverId == request.auth.uid &&
+                          request.resource.data.agreedFareDh == resource.data.offeredFareDh &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                             'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
-                          ])) ||
-                         // Action 4: Approved driver instantly accepts an OPEN ride at passenger's offered fare
-                         (existing().status == 'OPEN' &&
-                          isApprovedDriver(request.auth.uid) &&
-                          incoming().status == 'ACCEPTED' &&
-                          incoming().assignedDriverId == request.auth.uid &&
-                          incoming().agreedFareDh == existing().offeredFareDh &&
-                          incoming().diff(existing()).affectedKeys().hasOnly([
-                            'status', 'assignedDriverId', 'assignedDriverName', 'assignedTaxiNumber', 'agreedFareDh', 'updatedAt'
-                          ])) ||
-                         // Action 5: Assigned driver progresses ride lifecycle or cancels before pickup
-                         ('assignedDriverId' in existing() &&
-                          existing().assignedDriverId == request.auth.uid &&
-                          incoming().assignedDriverId == existing().assignedDriverId &&
-                          isValidDriverStatusTransition(existing().status, incoming().status) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                         // Action 6: Assigned driver streams live GPS coordinates during active ride
-                         ('assignedDriverId' in existing() &&
-                          existing().assignedDriverId == request.auth.uid &&
-                          existing().status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] &&
-                          incoming().status == existing().status &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['driverLat', 'driverLng', 'updatedAt']))
-                       );
+                          ]) &&
+                          isApprovedDriverForTaxiType(request.auth.uid, resource.data.taxiType)) ||
+                         ('assignedDriverId' in resource.data &&
+                          resource.data.assignedDriverId == request.auth.uid && (
+                           // Action 5: Assigned driver progresses ride lifecycle or cancels before pickup
+                           (request.resource.data.assignedDriverId == resource.data.assignedDriverId &&
+                            isValidDriverStatusTransition(resource.data.status, request.resource.data.status) &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                           // Action 6: Assigned driver streams live GPS coordinates during active ride
+                           (resource.data.status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] &&
+                            request.resource.data.status == resource.data.status &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driverLat', 'driverLng', 'updatedAt']))
+                         ))
+                       ) &&
+                       isValidRideRequest(request.resource.data);
 
       allow delete: if isSignedIn() &&
                        isValidId(rideId) &&
@@ -468,19 +496,23 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // Confirmed passenger phone shared strictly with assigned driver during an active ride
+      // Confirmed passenger phone shared strictly with assigned driver during an active accepted ride
       match /contact/{docId} {
         allow get: if isSignedIn() &&
                       isValidId(rideId) &&
                       docId == 'passenger' && (
                         existing().passengerId == request.auth.uid ||
-                        existing().driverId == request.auth.uid
+                        (existing().driverId == request.auth.uid &&
+                         exists(/databases/$(database)/documents/rideRequests/$(rideId)) &&
+                         get(/databases/$(database)/documents/rideRequests/$(rideId)).data.status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'])
                       );
 
         allow list: if isSignedIn() &&
                        isValidId(rideId) && (
                          resource.data.passengerId == request.auth.uid ||
-                         resource.data.driverId == request.auth.uid
+                         (resource.data.driverId == request.auth.uid &&
+                          exists(/databases/$(database)/documents/rideRequests/$(rideId)) &&
+                          get(/databases/$(database)/documents/rideRequests/$(rideId)).data.status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'])
                        );
 
         allow create, update: if isSignedIn() &&
@@ -518,7 +550,6 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(bidId) &&
-                       isApprovedDriver(request.auth.uid) &&
                        bidId == (incoming().rideId + '_' + request.auth.uid) &&
                        incoming().driverId == request.auth.uid &&
                        incoming().status == 'PENDING' &&
@@ -531,9 +562,11 @@ service cloud.firestore {
                          'taxiNumber', 'vehicleModel', 'bidFareDh', 'etaMinutes', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidRideBid(incoming()) &&
+                       isApprovedDriverForTaxiType(request.auth.uid, incoming().taxiType) &&
                        exists(/databases/$(database)/documents/rideRequests/$(incoming().rideId)) &&
                        get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.status == 'OPEN' &&
-                       get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.passengerId == incoming().passengerId;
+                       get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.passengerId == incoming().passengerId &&
+                       get(/databases/$(database)/documents/rideRequests/$(incoming().rideId)).data.taxiType == incoming().taxiType;
 
       allow update: if isSignedIn() &&
                        isValidId(bidId) &&
@@ -568,7 +601,6 @@ service cloud.firestore {
 
       allow create: if isOwner(driverId) &&
                        isValidId(driverId) &&
-                       isApprovedDriver(request.auth.uid) &&
                        incoming().driverId == request.auth.uid &&
                        incoming().keys().hasAll([
                          'driverId', 'displayName', 'taxiType', 'zoneKey', 'online', 'updatedAt'
@@ -578,17 +610,19 @@ service cloud.firestore {
                          'vehicleModel', 'preferredZone', 'zoneKey', 'online',
                          'lat', 'lng', 'updatedAt'
                        ]) &&
-                       isValidOnlineDriver(incoming());
+                       isValidOnlineDriver(incoming()) &&
+                       isApprovedDriverForTaxiType(request.auth.uid, incoming().taxiType);
 
       allow update: if isOwner(driverId) &&
                        isValidId(driverId) &&
-                       isApprovedDriver(request.auth.uid) &&
-                       isValidOnlineDriver(incoming()) &&
                        incoming().driverId == existing().driverId &&
+                       incoming().taxiType == existing().taxiType &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'taxiType', 'taxiNumber', 'vehicleModel',
                          'preferredZone', 'zoneKey', 'online', 'lat', 'lng', 'updatedAt'
-                       ]);
+                       ]) &&
+                       isValidOnlineDriver(incoming()) &&
+                       isApprovedDriverForTaxiType(request.auth.uid, incoming().taxiType);
 
       allow delete: if isOwner(driverId) && isValidId(driverId);
     }
@@ -608,13 +642,13 @@ service cloud.firestore {
                        !('adminNote' in incoming()) &&
                        incoming().keys().hasAll([
                          'driverId', 'displayName', 'taxiType', 'taxiNumber',
-                         'status', 'hasCin', 'hasProCard', 'hasTrustLicense',
+                         'status', 'hasCinFront', 'hasCinBack', 'hasTrustLicense', 'hasTaxiPhoto',
                          'submittedAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
                          'driverId', 'displayName', 'phone', 'email', 'taxiType',
                          'taxiNumber', 'vehicleModel', 'preferredZone', 'status',
-                         'hasCin', 'hasProCard', 'hasTrustLicense',
+                         'hasCinFront', 'hasCinBack', 'hasTrustLicense', 'hasTaxiPhoto',
                          'submittedAt', 'updatedAt'
                        ]) &&
                        isValidDriverApplication(incoming());
@@ -622,14 +656,19 @@ service cloud.firestore {
       allow update: if isValidId(driverId) &&
                        isValidDriverApplication(incoming()) &&
                        incoming().driverId == existing().driverId && (
-                         // Driver updates details/docs and resubmits as PENDING (never self-approves)
+                         // Driver updates details/docs and resubmits as PENDING (never self-approves or changes taxiType)
                          (isOwner(driverId) &&
                           existing().status in ['PENDING', 'REJECTED'] &&
                           incoming().status == 'PENDING' &&
+                          incoming().taxiType == existing().taxiType &&
+                          incoming().hasCinFront is bool &&
+                          incoming().hasCinBack is bool &&
+                          incoming().hasTrustLicense is bool &&
+                          incoming().hasTaxiPhoto is bool &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'displayName', 'phone', 'email', 'taxiType', 'taxiNumber',
+                            'displayName', 'phone', 'email', 'taxiNumber',
                             'vehicleModel', 'preferredZone', 'status',
-                            'hasCin', 'hasProCard', 'hasTrustLicense',
+                            'hasCinFront', 'hasCinBack', 'hasTrustLicense', 'hasTaxiPhoto',
                             'submittedAt', 'updatedAt'
                           ])) ||
                          // Verified admin approves or rejects the driver application
@@ -642,17 +681,17 @@ service cloud.firestore {
 
       allow delete: if (isOwner(driverId) || isAdmin()) && isValidId(driverId);
 
-      // Private Base64-compressed document images (CIN, Pro Card, Trust License)
+      // Private Base64-compressed document images (CIN front & back, Trust License front, Taxi photo)
       // Accessible strictly to the owning driver and the verified app admin.
       match /docs/{docType} {
         allow get: if (isOwner(driverId) || isAdmin()) &&
                       isValidId(driverId) &&
-                      docType in ['cin', 'proCard', 'trustLicense'];
+                      docType in ['cinFront', 'cinBack', 'trustLicense', 'taxiPhoto'];
         allow list: if isOwner(driverId) || isAdmin();
 
         allow create, update: if isOwner(driverId) &&
                                  isValidId(driverId) &&
-                                 docType in ['cin', 'proCard', 'trustLicense'] &&
+                                 docType in ['cinFront', 'cinBack', 'trustLicense', 'taxiPhoto'] &&
                                  incoming().driverId == request.auth.uid &&
                                  incoming().keys().hasAll(['driverId', 'docType', 'imageBase64', 'mimeType', 'updatedAt']) &&
                                  incoming().keys().hasOnly(['driverId', 'docType', 'imageBase64', 'mimeType', 'updatedAt']) &&

@@ -47,12 +47,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Lock
+import com.example.R
 import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
 import com.example.data.NadorLocations
 import com.example.data.TaxiType
 import com.example.data.UserProfile
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
+import com.example.i18n.tr
 import com.example.ui.components.DriverDocCaptureCard
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -61,6 +66,7 @@ fun DriverVerificationScreen(
     profile: UserProfile?,
     application: DriverApplication?,
     phoneFallback: String,
+    isTaxiTypeLocked: Boolean = application != null,
     isBusy: Boolean,
     onSubmitApplication: (
         displayName: String,
@@ -69,15 +75,18 @@ fun DriverVerificationScreen(
         taxiNumber: String,
         vehicleModel: String,
         preferredZone: String,
-        cinBase64: String?,
-        proCardBase64: String?,
-        trustLicenseBase64: String?
+        cinFrontBase64: String?,
+        cinBackBase64: String?,
+        trustLicenseBase64: String?,
+        taxiPhotoBase64: String?
     ) -> Unit,
     onSwitchToPassenger: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val brand = TaxiNadorThemeExtras.brandColors
+    val lang = LocalAppLanguage.current
     val status = application?.let { DriverApprovalStatus.safeValueOf(it.status) }
+    val locked = isTaxiTypeLocked || application != null
 
     var displayName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -87,9 +96,10 @@ fun DriverVerificationScreen(
     var preferredZone by remember { mutableStateOf(NadorLocations.operatingZones.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
 
-    var cinBase64 by remember { mutableStateOf<String?>(null) }
-    var proCardBase64 by remember { mutableStateOf<String?>(null) }
+    var cinFrontBase64 by remember { mutableStateOf<String?>(null) }
+    var cinBackBase64 by remember { mutableStateOf<String?>(null) }
     var trustLicenseBase64 by remember { mutableStateOf<String?>(null) }
+    var taxiPhotoBase64 by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profile, application, phoneFallback) {
         displayName = application?.displayName?.ifBlank { profile?.displayName.orEmpty() }
@@ -104,10 +114,11 @@ fun DriverVerificationScreen(
             ?: profile?.preferredZone.orEmpty().ifBlank { NadorLocations.operatingZones.first() }
     }
 
-    val hasAllCin = !cinBase64.isNullOrBlank() || (application?.hasCin == true)
-    val hasAllPro = !proCardBase64.isNullOrBlank() || (application?.hasProCard == true)
+    val hasAllCinFront = !cinFrontBase64.isNullOrBlank() || (application?.hasCinFront == true)
+    val hasAllCinBack = !cinBackBase64.isNullOrBlank() || (application?.hasCinBack == true)
     val hasAllTrust = !trustLicenseBase64.isNullOrBlank() || (application?.hasTrustLicense == true)
-    val canSubmit = !isBusy && taxiNumber.trim().isNotEmpty() && hasAllCin && hasAllPro && hasAllTrust
+    val hasAllTaxiPhoto = !taxiPhotoBase64.isNullOrBlank() || (application?.hasTaxiPhoto == true)
+    val canSubmit = !isBusy && taxiNumber.trim().isNotEmpty() && hasAllCinFront && hasAllCinBack && hasAllTrust && hasAllTaxiPhoto
 
     LazyColumn(
         modifier = Modifier
@@ -140,7 +151,11 @@ fun DriverVerificationScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "لا يتم قبول السائقين تلقائياً. يرجى إدخال رقم سيارة الأجرة وإرفاق صور واضحة للوثائق الثلاث ليراجعها مسؤول التطبيق.",
+                        text = tr(
+                            "لا يتم قبول السائقين تلقائياً. يرجى إدخال رقم سيارة الأجرة وإرفاق صور بطاقة التعريف (الأمام والخلف)، رخصة الثقة (الأمام)، وصورة سيارة الأجرة ليراجعها مسؤول التطبيق.",
+                            "L'activation n'est pas automatique. Ajoutez le numéro du taxi, la CIN (recto/verso), le permis de confiance (recto) et la photo du taxi.",
+                            "Drivers are not auto-approved. Enter your taxi number and attach your ID (front & back), trust license (front), and a photo of your taxi."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -189,37 +204,70 @@ fun DriverVerificationScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TaxiType.entries.forEach { type ->
-                            val selected = taxiType == type
-                            Surface(
-                                onClick = { taxiType = type },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) {
-                                    if (type == TaxiType.PETIT) brand.petitRedContainer else brand.grandTealContainer
-                                } else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f)
+                    if (locked) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("verification_locked_taxi_type")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (type == TaxiType.PETIT) Icons.Rounded.LocalTaxi else Icons.Rounded.DirectionsCar,
-                                        contentDescription = null,
-                                        tint = if (selected) {
-                                            if (type == TaxiType.PETIT) brand.petitRed else brand.grandTeal
-                                        } else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = taxiType.localizedLabel(lang),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(type.labelAr, style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = tr(
+                                            "صنف سيارة الأجرة مثبّت ولا يمكن تغييره بعد التسجيل.",
+                                            "Catégorie verrouillée — impossible de la modifier après inscription.",
+                                            "Taxi class is locked and cannot be changed after registration."
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
+                        }
+                    } else {
+                        Text(
+                            text = tr("اختر صنف سيارة الأجرة *", "Choisissez la catégorie *", "Select taxi class *"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TaxiCategoryCard(
+                                label = tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                                imageRes = R.drawable.img_petit_taxi_side_1798732350291,
+                                selected = taxiType == TaxiType.PETIT,
+                                onClick = { taxiType = TaxiType.PETIT },
+                                testTag = "verification_taxi_petit",
+                                modifier = Modifier.weight(1f)
+                            )
+                            TaxiCategoryCard(
+                                label = tr("طاكسي كبير", "Grand Taxi", "Grand Taxi"),
+                                imageRes = R.drawable.img_grand_taxi_side_1798732355264,
+                                selected = taxiType == TaxiType.GRAND,
+                                onClick = { taxiType = TaxiType.GRAND },
+                                testTag = "verification_taxi_grand",
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
 
@@ -256,17 +304,17 @@ fun DriverVerificationScreen(
                     }
 
                     DriverDocCaptureCard(
-                        docType = DriverDocType.CIN,
-                        imageBase64 = cinBase64,
-                        alreadyUploadedOnServer = application?.hasCin == true,
-                        onImageCaptured = { cinBase64 = it },
+                        docType = DriverDocType.CIN_FRONT,
+                        imageBase64 = cinFrontBase64,
+                        alreadyUploadedOnServer = application?.hasCinFront == true,
+                        onImageCaptured = { cinFrontBase64 = it },
                         onError = onShowMessage
                     )
                     DriverDocCaptureCard(
-                        docType = DriverDocType.PRO_CARD,
-                        imageBase64 = proCardBase64,
-                        alreadyUploadedOnServer = application?.hasProCard == true,
-                        onImageCaptured = { proCardBase64 = it },
+                        docType = DriverDocType.CIN_BACK,
+                        imageBase64 = cinBackBase64,
+                        alreadyUploadedOnServer = application?.hasCinBack == true,
+                        onImageCaptured = { cinBackBase64 = it },
                         onError = onShowMessage
                     )
                     DriverDocCaptureCard(
@@ -276,10 +324,21 @@ fun DriverVerificationScreen(
                         onImageCaptured = { trustLicenseBase64 = it },
                         onError = onShowMessage
                     )
+                    DriverDocCaptureCard(
+                        docType = DriverDocType.TAXI_PHOTO,
+                        imageBase64 = taxiPhotoBase64,
+                        alreadyUploadedOnServer = application?.hasTaxiPhoto == true,
+                        onImageCaptured = { taxiPhotoBase64 = it },
+                        onError = onShowMessage
+                    )
 
                     if (!canSubmit && !isBusy) {
                         Text(
-                            text = "لإرسال الطلب: أدخل رقم سيارة الأجرة وأرفق صور الوثائق الثلاث (البطاقة الوطنية، بطاقة السائق المهني، ورخصة الثقة).",
+                            text = tr(
+                                "لإرسال الطلب: أدخل رقم سيارة الأجرة وأرفق الصور الأربع المطلوبة (بطاقة التعريف أمام وخلف، رخصة الثقة أمام، وصورة سيارة الأجرة).",
+                                "Pour envoyer : saisissez le numéro du taxi et ajoutez les 4 photos (CIN recto/verso, permis de confiance recto, photo du taxi).",
+                                "To submit: enter your taxi number and attach all 4 photos (ID front & back, trust license front, and taxi photo)."
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -294,9 +353,10 @@ fun DriverVerificationScreen(
                                 taxiNumber,
                                 vehicleModel,
                                 preferredZone,
-                                cinBase64,
-                                proCardBase64,
-                                trustLicenseBase64
+                                cinFrontBase64,
+                                cinBackBase64,
+                                trustLicenseBase64,
+                                taxiPhotoBase64
                             )
                         },
                         enabled = canSubmit,
@@ -377,8 +437,12 @@ private fun StatusHeaderBanner(
             bg = MaterialTheme.colorScheme.primaryContainer,
             fg = MaterialTheme.colorScheme.primary,
             icon = Icons.Rounded.UploadFile,
-            title = "توثيق حساب السائق مطلوب",
-            subtitle = "ارفع صور البطاقة الوطنية وبطاقة السائق المهني ورخصة الثقة مع رقم سيارة الأجرة لإرسال طلب الموافقة."
+            title = tr("توثيق حساب السائق مطلوب", "Vérification chauffeur requise", "Driver verification required"),
+            subtitle = tr(
+                "ارفع صور بطاقة التعريف (الأمام والخلف) ورخصة الثقة (الأمام) وصورة سيارة الأجرة مع رقمها لإرسال طلب الموافقة.",
+                "Ajoutez la CIN (recto/verso), le permis de confiance (recto) et la photo du taxi avec son numéro.",
+                "Upload your ID (front & back), trust license (front), and taxi photo with its number for approval."
+            )
         )
     }
 

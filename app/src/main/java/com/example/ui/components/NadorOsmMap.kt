@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -96,6 +97,10 @@ fun NadorOsmMap(
     userLocation: GeoPoint? = null,
     trackedDriverLocation: GeoPoint? = null,
     trackedDriverLabel: String? = null,
+    fullBleed: Boolean = false,
+    hideLegend: Boolean = false,
+    hideGpsChip: Boolean = false,
+    bottomOverlayPadding: Dp = 10.dp,
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationError: (String) -> Unit = {}
 ) {
@@ -360,11 +365,15 @@ fun NadorOsmMap(
     }
 
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(22.dp)),
+        modifier = if (fullBleed) {
+            modifier
+        } else {
+            modifier
+                .clip(RoundedCornerShape(22.dp))
+                .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+        },
         color = brand.mapLand,
-        tonalElevation = 2.dp
+        tonalElevation = if (fullBleed) 0.dp else 2.dp
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
@@ -571,65 +580,69 @@ fun NadorOsmMap(
             )
 
             // Top-Start Legend pill
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colorScheme.surface.copy(alpha = 0.92f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = when {
-                        trackedDriverLocation != null -> "تتبع مباشر • خريطة الناظور"
-                        focusedRoute != null -> "مسار الرحلة • خريطة حقيقية"
-                        showDriversMode -> "سائقون متصلون (${onlineDrivers.size})"
-                        else -> "طلبات الناظور (${rides.size})"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onSurface
-                )
-            }
-
-            // Top-End Clickable Live GPS Status Pill
-            val gpsColor = when {
-                isGpsTracking && userLocation != null -> brand.emeraldOnline
-                isGpsTracking -> colorScheme.primary
-                else -> colorScheme.error
-            }
-            val gpsIcon = when {
-                isGpsTracking && userLocation != null -> Icons.Rounded.GpsFixed
-                isGpsTracking -> Icons.Rounded.GpsNotFixed
-                else -> Icons.Rounded.GpsOff
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colorScheme.surface.copy(alpha = 0.94f),
-                onClick = ::requestGps,
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .testTag("map_gps_status_chip")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (!hideLegend) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colorScheme.surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Icon(
-                        imageVector = gpsIcon,
-                        contentDescription = gpsStatusLabel,
-                        tint = gpsColor,
-                        modifier = Modifier.size(14.dp)
-                    )
                     Text(
-                        text = gpsStatusLabel,
+                        text = when {
+                            trackedDriverLocation != null -> "تتبع مباشر • خريطة الناظور"
+                            focusedRoute != null -> "مسار الرحلة • خريطة حقيقية"
+                            showDriversMode -> "سائقون متصلون (${onlineDrivers.size})"
+                            else -> "طلبات الناظور (${rides.size})"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = colorScheme.onSurface
                     )
+                }
+            }
+
+            // Top-End Clickable Live GPS Status Pill
+            if (!hideGpsChip) {
+                val gpsColor = when {
+                    isGpsTracking && userLocation != null -> brand.emeraldOnline
+                    isGpsTracking -> colorScheme.primary
+                    else -> colorScheme.error
+                }
+                val gpsIcon = when {
+                    isGpsTracking && userLocation != null -> Icons.Rounded.GpsFixed
+                    isGpsTracking -> Icons.Rounded.GpsNotFixed
+                    else -> Icons.Rounded.GpsOff
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colorScheme.surface.copy(alpha = 0.94f),
+                    onClick = ::requestGps,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .testTag("map_gps_status_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = gpsIcon,
+                            contentDescription = gpsStatusLabel,
+                            tint = gpsColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = gpsStatusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
@@ -641,7 +654,7 @@ fun NadorOsmMap(
                     shadowElevation = 3.dp,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(10.dp)
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = bottomOverlayPadding)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -668,7 +681,7 @@ fun NadorOsmMap(
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(10.dp),
+                    .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = bottomOverlayPadding),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

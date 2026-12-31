@@ -128,7 +128,43 @@ test("Full ride request & bidding lifecycle", async () => {
   const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
   const now = new Date(Date.now() - 3000);
 
-  // Passenger posts OPEN ride
+  const GRAND_DRIVER_UID = "grand_driver_999";
+  const grandDriverDb = testEnv.authenticatedContext(GRAND_DRIVER_UID).firestore();
+
+  // Seed approved driver applications: DRIVER_UID is PETIT, GRAND_DRIVER_UID is GRAND
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("driverApplications").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "أحمد",
+      taxiType: "PETIT",
+      taxiNumber: "142",
+      status: "APPROVED",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: now,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+    await db.collection("driverApplications").doc(GRAND_DRIVER_UID).set({
+      driverId: GRAND_DRIVER_UID,
+      displayName: "حسن",
+      taxiType: "GRAND",
+      taxiNumber: "77",
+      status: "APPROVED",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: now,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Passenger posts OPEN PETIT ride
   await assertSucceeds(
     passengerDb.collection("rideRequests").doc("ride_1").set({
       passengerId: PASSENGER_UID,
@@ -149,8 +185,23 @@ test("Full ride request & bidding lifecycle", async () => {
 
   // Unfiltered list fails
   await assertFails(driverDb.collection("rideRequests").get());
-  // Aligned OPEN query succeeds
-  await assertSucceeds(driverDb.collection("rideRequests").where("status", "==", "OPEN").get());
+  // OPEN query without taxiType filter fails
+  await assertFails(driverDb.collection("rideRequests").where("status", "==", "OPEN").get());
+  // Aligned OPEN + matching taxiType query succeeds for PETIT driver
+  await assertSucceeds(
+    driverDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "PETIT")
+      .get()
+  );
+  // GRAND driver cannot list, get, bid, or accept PETIT ride
+  await assertFails(
+    grandDriverDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "PETIT")
+      .get()
+  );
+  await assertFails(grandDriverDb.collection("rideRequests").doc("ride_1").get());
 
   // Reject ghost field on create
   await assertFails(
@@ -513,6 +564,16 @@ test("Active-ride contact sharing is restricted strictly to passenger and assign
   await assertFails(
     otherDb.collection("rideRequests").doc("ride_contact").collection("contact").doc("passenger").get()
   );
+  // Once the ride is COMPLETED, the assigned driver can no longer read the passenger's phone number
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_contact").update({
+      status: "COMPLETED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    driverDb.collection("rideRequests").doc("ride_contact").collection("contact").doc("passenger").get()
+  );
 });
 
 test("Ride ratings are immutable and only allowed by passenger on COMPLETED rides", async () => {
@@ -612,4 +673,302 @@ test("Lost items board is readable by signed-in users and editable only by owner
   );
   await assertFails(otherDb.collection("lostItems").doc("item_1").delete());
   await assertSucceeds(passengerDb.collection("lostItems").doc("item_1").delete());
+});
+
+test("Driver taxiType is selectable once before registration and permanently locked after", async () => {
+  const newDriverUid = "new_driver_111";
+  const newDriverDb = testEnv.authenticatedContext(newDriverUid).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Starts as passenger (no driverApplication yet)
+  await assertSucceeds(
+    newDriverDb.collection("users").doc(newDriverUid).set({
+      userId: newDriverUid,
+      displayName: "طارق",
+      role: "PASSENGER",
+      taxiType: "PETIT",
+      online: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Before registering as driver, user can switch taxiType to GRAND once
+  await assertSucceeds(
+    newDriverDb.collection("users").doc(newDriverUid).update({
+      role: "DRIVER",
+      taxiType: "GRAND",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Submit initial driverApplication as GRAND with required 4 documents (CIN front/back, trust license front, taxi photo)
+  await assertSucceeds(
+    newDriverDb.collection("driverApplications").doc(newDriverUid).set({
+      driverId: newDriverUid,
+      displayName: "طارق",
+      taxiType: "GRAND",
+      taxiNumber: "55",
+      status: "PENDING",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: new Date(Date.now() - 1400),
+      updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+
+  // Legacy proCard doc upload MUST be denied
+  const validBase64 = "A".repeat(120);
+  await assertFails(
+    newDriverDb.collection("driverApplications").doc(newDriverUid).collection("docs").doc("proCard").set({
+      driverId: newDriverUid,
+      docType: "proCard",
+      imageBase64: validBase64,
+      mimeType: "image/jpeg",
+      updatedAt: new Date(Date.now() - 1300),
+    })
+  );
+
+  // New required docs (cinFront, cinBack, trustLicense, taxiPhoto) MUST succeed
+  for (const docType of ["cinFront", "cinBack", "trustLicense", "taxiPhoto"]) {
+    await assertSucceeds(
+      newDriverDb.collection("driverApplications").doc(newDriverUid).collection("docs").doc(docType).set({
+        driverId: newDriverUid,
+        docType,
+        imageBase64: validBase64,
+        mimeType: "image/jpeg",
+        updatedAt: new Date(Date.now() - 1250),
+      })
+    );
+  }
+
+  // Once registered, changing taxiType on users/{uid} MUST fail
+  await assertFails(
+    newDriverDb.collection("users").doc(newDriverUid).update({
+      taxiType: "PETIT",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Resubmitting driverApplication with a different taxiType MUST fail
+  await assertFails(
+    newDriverDb.collection("driverApplications").doc(newDriverUid).update({
+      taxiType: "PETIT",
+      taxiNumber: "55",
+      status: "PENDING",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: new Date(Date.now() - 900),
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Resubmitting driverApplication keeping the same taxiType succeeds
+  await assertSucceeds(
+    newDriverDb.collection("driverApplications").doc(newDriverUid).update({
+      taxiNumber: "56",
+      status: "PENDING",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: new Date(Date.now() - 800),
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+});
+
+test("Strict Petit/Grand ride isolation for bids, instant accept, and onlineDrivers", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const petitUid = "petit_drv_201";
+  const grandUid = "grand_drv_202";
+  const petitDb = testEnv.authenticatedContext(petitUid).firestore();
+  const grandDb = testEnv.authenticatedContext(grandUid).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("driverApplications").doc(petitUid).set({
+      driverId: petitUid,
+      displayName: "سائق صغير",
+      taxiType: "PETIT",
+      taxiNumber: "101",
+      status: "APPROVED",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: now,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+    await db.collection("driverApplications").doc(grandUid).set({
+      driverId: grandUid,
+      displayName: "سائق كبير",
+      taxiType: "GRAND",
+      taxiNumber: "202",
+      status: "APPROVED",
+      hasCinFront: true,
+      hasCinBack: true,
+      hasTrustLicense: true,
+      hasTaxiPhoto: true,
+      submittedAt: now,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Passenger creates one PETIT ride and one GRAND ride
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_petit").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "ندى",
+      pickupArea: "كورنيش الناظور",
+      dropoffArea: "مرجان الناظور",
+      pickupKey: "CORNICHE",
+      dropoffKey: "MARJANE",
+      taxiType: "PETIT",
+      passengersCount: 2,
+      offeredFareDh: 15,
+      distanceKm: 3.0,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_grand").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "ندى",
+      pickupArea: "الناظور",
+      dropoffArea: "سلوان",
+      pickupKey: "CENTRE",
+      dropoffKey: "SELOUANE",
+      taxiType: "GRAND",
+      passengersCount: 4,
+      offeredFareDh: 30,
+      distanceKm: 12.0,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Petit driver can query/get PETIT ride, cannot query/get GRAND ride
+  await assertSucceeds(
+    petitDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "PETIT")
+      .get()
+  );
+  await assertFails(
+    petitDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "GRAND")
+      .get()
+  );
+  await assertFails(petitDb.collection("rideRequests").doc("ride_grand").get());
+
+  // Grand driver can query/get GRAND ride, cannot query/get PETIT ride
+  await assertSucceeds(
+    grandDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "GRAND")
+      .get()
+  );
+  await assertFails(
+    grandDb.collection("rideRequests")
+      .where("status", "==", "OPEN")
+      .where("taxiType", "==", "PETIT")
+      .get()
+  );
+  await assertFails(grandDb.collection("rideRequests").doc("ride_petit").get());
+
+  // Petit driver cannot bid on GRAND ride (even if spoofing taxiType)
+  await assertFails(
+    petitDb.collection("rideBids").doc(`ride_grand_${petitUid}`).set({
+      rideId: "ride_grand",
+      passengerId: PASSENGER_UID,
+      driverId: petitUid,
+      driverName: "سائق صغير",
+      taxiType: "PETIT",
+      taxiNumber: "101",
+      bidFareDh: 35,
+      etaMinutes: 5,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    petitDb.collection("rideBids").doc(`ride_grand_${petitUid}`).set({
+      rideId: "ride_grand",
+      passengerId: PASSENGER_UID,
+      driverId: petitUid,
+      driverName: "سائق صغير",
+      taxiType: "GRAND",
+      taxiNumber: "101",
+      bidFareDh: 35,
+      etaMinutes: 5,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Grand driver cannot instant-accept PETIT ride
+  await assertFails(
+    grandDb.collection("rideRequests").doc("ride_petit").update({
+      status: "ACCEPTED",
+      assignedDriverId: grandUid,
+      assignedDriverName: "سائق كبير",
+      assignedTaxiNumber: "202",
+      agreedFareDh: 15,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Grand driver can instant-accept GRAND ride
+  await assertSucceeds(
+    grandDb.collection("rideRequests").doc("ride_grand").update({
+      status: "ACCEPTED",
+      assignedDriverId: grandUid,
+      assignedDriverName: "سائق كبير",
+      assignedTaxiNumber: "202",
+      agreedFareDh: 30,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Driver cannot create onlineDrivers entry with mismatched taxiType
+  await assertFails(
+    petitDb.collection("onlineDrivers").doc(petitUid).set({
+      driverId: petitUid,
+      displayName: "سائق صغير",
+      taxiType: "GRAND",
+      zoneKey: "CENTRE",
+      online: true,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    petitDb.collection("onlineDrivers").doc(petitUid).set({
+      driverId: petitUid,
+      displayName: "سائق صغير",
+      taxiType: "PETIT",
+      zoneKey: "CENTRE",
+      online: true,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    petitDb.collection("onlineDrivers").doc(petitUid).update({
+      taxiType: "GRAND",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 });

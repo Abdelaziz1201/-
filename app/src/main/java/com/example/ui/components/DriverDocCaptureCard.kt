@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.DriverDocType
+import com.example.i18n.tr
 import com.example.media.DriverDocImageHelper
 import com.example.ui.theme.TaxiNadorThemeExtras
 import kotlinx.coroutines.launch
@@ -164,23 +166,37 @@ fun DriverDocCaptureCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
+                    val docLabel = tr(docType.labelAr, docType.labelFr, docType.labelEn)
+                    val docHint = tr(docType.hintAr, docType.hintFr, docType.hintEn)
                     Icon(
-                        imageVector = if (isDone) Icons.Rounded.CheckCircle else Icons.Rounded.Badge,
+                        imageVector = when {
+                            isDone -> Icons.Rounded.CheckCircle
+                            docType == DriverDocType.TAXI_PHOTO -> Icons.Rounded.LocalTaxi
+                            else -> Icons.Rounded.Badge
+                        },
                         contentDescription = null,
                         tint = if (isDone) brand.emeraldOnline else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp)
                     )
                     Column {
                         Text(
-                            text = docType.labelAr,
+                            text = docLabel,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = when {
-                                !imageBase64.isNullOrBlank() -> "تم التقاط الصورة وجاهزة للإرسال"
-                                alreadyUploadedOnServer -> "مرفوعة مسبقاً (يمكنك تحديثها)"
-                                else -> docType.hintAr
+                                !imageBase64.isNullOrBlank() -> tr(
+                                    "تم التقاط الصورة وجاهزة للإرسال",
+                                    "Photo capturée et prête à l'envoi",
+                                    "Photo captured and ready to send"
+                                )
+                                alreadyUploadedOnServer -> tr(
+                                    "مرفوعة مسبقاً (يمكنك تحديثها)",
+                                    "Déjà envoyée (modifiable)",
+                                    "Already uploaded (you can update it)"
+                                )
+                                else -> docHint
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isDone) brand.emeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant
@@ -227,7 +243,7 @@ fun DriverDocCaptureCard(
                 ) {
                     Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("تصوير", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("تصوير", "Caméra", "Camera"), style = MaterialTheme.typography.labelLarge)
                 }
                 OutlinedButton(
                     onClick = {
@@ -244,7 +260,7 @@ fun DriverDocCaptureCard(
                 ) {
                     Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("اختيار صورة", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("اختيار صورة", "Galerie", "Gallery"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

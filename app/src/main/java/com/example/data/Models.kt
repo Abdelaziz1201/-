@@ -70,10 +70,51 @@ enum class DriverApprovalStatus(val labelAr: String) {
     }
 }
 
-enum class DriverDocType(val key: String, val labelAr: String, val hintAr: String) {
-    CIN("cin", "البطاقة الوطنية (CIN)", "صورة واضحة للبطاقة الوطنية للتعريف"),
-    PRO_CARD("proCard", "بطاقة السائق المهني", "صورة بطاقة السائق المهني سارية المفعول"),
-    TRUST_LICENSE("trustLicense", "رخصة الثقة", "صورة رخصة الثقة الخاصة بسياقة الطاكسي");
+enum class DriverDocType(
+    val key: String,
+    val labelAr: String,
+    val labelFr: String,
+    val labelEn: String,
+    val hintAr: String,
+    val hintFr: String,
+    val hintEn: String
+) {
+    CIN_FRONT(
+        key = "cinFront",
+        labelAr = "بطاقة التعريف الوطنية (الأمام)",
+        labelFr = "CIN (Recto)",
+        labelEn = "National ID (Front)",
+        hintAr = "صورة واضحة للواجهة الأمامية لبطاقة التعريف",
+        hintFr = "Photo claire du recto de la CIN",
+        hintEn = "Clear photo of the front of your ID card"
+    ),
+    CIN_BACK(
+        key = "cinBack",
+        labelAr = "بطاقة التعريف الوطنية (الخلف)",
+        labelFr = "CIN (Verso)",
+        labelEn = "National ID (Back)",
+        hintAr = "صورة واضحة للواجهة الخلفية لبطاقة التعريف",
+        hintFr = "Photo claire du verso de la CIN",
+        hintEn = "Clear photo of the back of your ID card"
+    ),
+    TRUST_LICENSE(
+        key = "trustLicense",
+        labelAr = "رخصة الثقة (الأمام)",
+        labelFr = "Permis de confiance (Recto)",
+        labelEn = "Trust License (Front)",
+        hintAr = "صورة واضحة للواجهة الأمامية لرخصة الثقة",
+        hintFr = "Photo claire du recto du permis de confiance",
+        hintEn = "Clear photo of the front of your trust license"
+    ),
+    TAXI_PHOTO(
+        key = "taxiPhoto",
+        labelAr = "صورة سيارة الأجرة",
+        labelFr = "Photo du taxi",
+        labelEn = "Taxi Photo",
+        hintAr = "صورة واضحة لسيارة الأجرة من الخارج تُظهر الرقم",
+        hintFr = "Photo claire de l'extérieur du taxi avec le numéro",
+        hintEn = "Clear exterior photo of your taxi showing its number"
+    );
 
     companion object {
         fun fromKey(key: String): DriverDocType? = entries.firstOrNull { it.key == key }
@@ -218,9 +259,10 @@ data class DriverApplication(
     val preferredZone: String = "وسط المدينة والكورنيش",
     val status: String = DriverApprovalStatus.PENDING.name,
     val adminNote: String = "",
-    val hasCin: Boolean = false,
-    val hasProCard: Boolean = false,
+    val hasCinFront: Boolean = false,
+    val hasCinBack: Boolean = false,
     val hasTrustLicense: Boolean = false,
+    val hasTaxiPhoto: Boolean = false,
     @ServerTimestamp val submittedAt: Timestamp? = null,
     @ServerTimestamp val reviewedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.LocalPolice
 import androidx.compose.material.icons.rounded.LocalTaxi
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Save
@@ -152,6 +153,7 @@ internal fun ProfileEditSubScreen(
     emailFallback: String,
     isEmailVerified: Boolean,
     driverApprovalStatus: DriverApprovalStatus?,
+    isTaxiTypeLocked: Boolean = true,
     isBusy: Boolean,
     onSaveAvatar: (String) -> Unit,
     onConfirmPhone: (String) -> Unit,
@@ -468,32 +470,72 @@ internal fun ProfileEditSubScreen(
                         }
 
                         if (role == UserRole.DRIVER) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                TaxiType.entries.forEach { type ->
-                                    val selected = taxiType == type
-                                    Surface(
-                                        onClick = { taxiType = type },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (selected) {
-                                            if (type == TaxiType.PETIT) brand.petitRedContainer else brand.grandTealContainer
-                                        } else MaterialTheme.colorScheme.surfaceVariant
+                            if (isTaxiTypeLocked) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_locked_taxi_type")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = if (type == TaxiType.PETIT) Icons.Rounded.LocalTaxi else Icons.Rounded.DirectionsCar,
-                                                contentDescription = null,
-                                                tint = if (selected) {
-                                                    if (type == TaxiType.PETIT) brand.petitRed else brand.grandTeal
-                                                } else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = taxiType.localizedLabel(lang),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold
                                             )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(type.localizedLabel(lang), style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = tr(
+                                                    "صنف سيارة الأجرة مثبّت ولا يمكن تغييره بعد التسجيل.",
+                                                    "Catégorie verrouillée après inscription.",
+                                                    "Taxi class is locked after registration."
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    TaxiType.entries.forEach { type ->
+                                        val selected = taxiType == type
+                                        Surface(
+                                            onClick = { taxiType = type },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (selected) {
+                                                if (type == TaxiType.PETIT) brand.petitRedContainer else brand.grandTealContainer
+                                            } else MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 12.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (type == TaxiType.PETIT) Icons.Rounded.LocalTaxi else Icons.Rounded.DirectionsCar,
+                                                    contentDescription = null,
+                                                    tint = if (selected) {
+                                                        if (type == TaxiType.PETIT) brand.petitRed else brand.grandTeal
+                                                    } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(type.localizedLabel(lang), style = MaterialTheme.typography.labelLarge)
+                                            }
                                         }
                                     }
                                 }
