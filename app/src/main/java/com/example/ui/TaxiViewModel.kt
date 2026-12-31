@@ -17,6 +17,8 @@ import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
 import com.example.data.EarningsEntry
 import com.example.data.LostItemCategory
+import com.example.data.LostItemChatMessage
+import com.example.data.LostItemChatThread
 import com.example.data.LostItemReport
 import com.example.data.LostItemStatus
 import com.example.data.ManualTrip
@@ -80,7 +82,8 @@ class TaxiViewModel(
     private val initialDisplayName: String,
     private val initialEmail: String,
     val isAdmin: Boolean = false,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val initialPhoneNumber: String = ""
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(TaxiTab.RADAR)
@@ -215,15 +218,9 @@ class TaxiViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val lockedDriverTaxiType: StateFlow<TaxiType?> =
-        combine(userProfile, myDriverApplication) { pState, appState ->
+        myDriverApplication.map { appState ->
             val app = (appState as? UiState.Success)?.data
-            val profile = (pState as? UiState.Success)?.data
-            when {
-                app != null -> TaxiType.safeValueOf(app.taxiType)
-                profile != null && UserRole.safeValueOf(profile.role) == UserRole.DRIVER ->
-                    TaxiType.safeValueOf(profile.taxiType)
-                else -> null
-            }
+            app?.let { TaxiType.safeValueOf(it.taxiType) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val isDriverTaxiTypeLocked: StateFlow<Boolean> =
@@ -307,6 +304,58 @@ class TaxiViewModel(
             .map<List<LostItemReport>, UiState<List<LostItemReport>>> { UiState.Success(it) }
             .catchFirestore("observeLostItems")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    private val _selectedLostChatItem = MutableStateFlow<LostItemReport?>(null)
+    val selectedLostChatItem: StateFlow<LostItemReport?> = _selectedLostChatItem.asStateFlow()
+
+    private val _selectedLostChatParticipantId = MutableStateFlow<String?>(null)
+    val selectedLostChatParticipantId: StateFlow<String?> = _selectedLostChatParticipantId.asStateFlow()
+
+    private val _isSendingLostMessage = MutableStateFlow(false)
+    val isSendingLostMessage: StateFlow<Boolean> = _isSendingLostMessage.asStateFlow()
+
+    val lostItemThreads: StateFlow<List<LostItemChatThread>> =
+        _selectedLostChatItem
+            .flatMapLatest { item ->
+                if (item == null || (item.reporterId != currentUserId && !isAdmin)) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeLostItemThreads(
+                        userId = currentUserId,
+                        itemId = item.id,
+                        isAdmin = isAdmin && item.reporterId != currentUserId
+                    ).catch { error ->
+                        val fs = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fs == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing lost item threads", fs ?: error)
+                        emit(emptyList())
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val lostItemMessages: StateFlow<List<LostItemChatMessage>> =
+        combine(_selectedLostChatItem, _selectedLostChatParticipantId) { item, participantId ->
+            if (item == null || participantId.isNullOrBlank()) null else item.id to participantId
+        }
+            .flatMapLatest { pair ->
+                if (pair == null) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeLostItemMessages(currentUserId, pair.first, pair.second)
+                        .catch { error ->
+                            val fs = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fs == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing lost item messages", fs ?: error)
+                            emit(emptyList())
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     init {
         // Only publish drivers to /onlineDrivers after explicit admin approval
@@ -818,10 +867,15 @@ class TaxiViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _onboardingError.value = null
+            val normalizedInputPhone = MoroccanPhoneHelper.toE164(phone)
+            val normalizedAuthPhone = MoroccanPhoneHelper.toE164(initialPhoneNumber)
+            val isPhoneVerifiedByAuth = initialPhoneNumber.isNotBlank() &&
+                normalizedInputPhone.isNotBlank() &&
+                normalizedInputPhone == normalizedAuthPhone
             repository.createConfirmedProfile(
                 displayName = displayName,
                 email = initialEmail,
-                phone = phone,
+                phone = if (isPhoneVerifiedByAuth) normalizedAuthPhone else phone,
                 role = role,
                 taxiType = taxiType,
                 taxiNumber = taxiNumber,
@@ -831,7 +885,8 @@ class TaxiViewModel(
                 cinFrontBase64 = cinFrontBase64,
                 cinBackBase64 = cinBackBase64,
                 trustLicenseBase64 = trustLicenseBase64,
-                taxiPhotoBase64 = taxiPhotoBase64
+                taxiPhotoBase64 = taxiPhotoBase64,
+                phoneConfirmed = isPhoneVerifiedByAuth
             ).onSuccess {
                 _selectedTab.value = TaxiTab.RADAR
                 emitMessage(
@@ -1122,6 +1177,10 @@ class TaxiViewModel(
         val profile = (userProfile.value as? UiState.Success)?.data ?: return
         if (UserRole.safeValueOf(profile.role) != UserRole.DRIVER) {
             emitMessage("زر الطوارئ مخصص للسائقين فقط")
+            return
+        }
+        if (!isDriverApproved.value) {
+            emitMessage("حساب السائق قيد المراجعة — زر الطوارئ متاح بعد موافقة الإدارة")
             return
         }
         val taxiType = lockedDriverTaxiType.value ?: TaxiType.safeValueOf(profile.taxiType)
@@ -1448,9 +1507,57 @@ class TaxiViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             repository.deleteLostItem(itemId)
-                .onSuccess { emitMessage("تم حذف البلاغ") }
+                .onSuccess {
+                    if (_selectedLostChatItem.value?.id == itemId) {
+                        closeLostItemChat()
+                    }
+                    emitMessage("تم حذف البلاغ")
+                }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
             _isBusy.value = false
+        }
+    }
+
+    fun openLostItemChat(item: LostItemReport) {
+        _selectedLostChatItem.value = item
+        _selectedLostChatParticipantId.value = if (item.reporterId == currentUserId) {
+            null // Reporter opens thread picker to reply to all people who reached out
+        } else {
+            currentUserId // Any driver/passenger enters their private 1-to-1 chat with the reporter
+        }
+    }
+
+    fun selectLostChatThread(participantId: String) {
+        _selectedLostChatParticipantId.value = participantId
+    }
+
+    fun backToLostChatThreads() {
+        _selectedLostChatParticipantId.value = null
+    }
+
+    fun closeLostItemChat() {
+        _selectedLostChatItem.value = null
+        _selectedLostChatParticipantId.value = null
+    }
+
+    fun sendLostItemChatMessage(text: String) {
+        val item = _selectedLostChatItem.value ?: return
+        val participantId = _selectedLostChatParticipantId.value ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val profile = currentProfileOrDefault()
+        viewModelScope.launch {
+            _isSendingLostMessage.value = true
+            repository.sendLostItemMessage(
+                item = item,
+                participantId = participantId,
+                senderName = profile.displayName,
+                senderRole = UserRole.safeValueOf(profile.role),
+                text = clean
+            ).onFailure {
+                emitMessage(friendlyFirestoreErrorMessage(it))
+            }
+            _isSendingLostMessage.value = false
         }
     }
 

@@ -67,6 +67,7 @@ fun OnboardingScreen(
     initialDisplayName: String,
     email: String,
     isEmailVerified: Boolean,
+    initialPhoneNumber: String = "",
     isAdminAccount: Boolean = false,
     isBusy: Boolean,
     errorMessage: String?,
@@ -88,7 +89,7 @@ fun OnboardingScreen(
     val brand = TaxiNadorThemeExtras.brandColors
 
     var displayName by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
-    var phone by remember { mutableStateOf("") }
+    var phone by remember(initialPhoneNumber) { mutableStateOf(initialPhoneNumber) }
     var role by remember { mutableStateOf(UserRole.PASSENGER) }
     var selectedTaxiType by remember { mutableStateOf<TaxiType?>(null) }
     var taxiNumber by remember { mutableStateOf("") }
@@ -162,13 +163,30 @@ fun OnboardingScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isEmailVerified) "تم التحقق من حساب Google بنجاح" else "تم تسجيل الدخول بحساب Google",
+                            text = when {
+                                initialPhoneNumber.isNotBlank() -> tr(
+                                    "تم تأكيد رقم هاتفك عبر SMS بنجاح",
+                                    "Numéro vérifié par SMS avec succès",
+                                    "Phone number verified via SMS"
+                                )
+                                isEmailVerified -> tr(
+                                    "تم التحقق من بريدك الإلكتروني بنجاح",
+                                    "Adresse e-mail vérifiée avec succès",
+                                    "Email address verified successfully"
+                                )
+                                else -> tr(
+                                    "تم تسجيل الدخول بنجاح",
+                                    "Connexion réussie",
+                                    "Signed in successfully"
+                                )
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        if (email.isNotBlank()) {
+                        val identitySubtitle = email.ifBlank { initialPhoneNumber }
+                        if (identitySubtitle.isNotBlank()) {
                             Text(
-                                text = email,
+                                text = identitySubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -247,7 +265,16 @@ fun OnboardingScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { if (it.length <= 24) phone = it },
-                        label = { Text("رقم الهاتف (خاص ومحمي - اختياري)") },
+                        enabled = initialPhoneNumber.isBlank(),
+                        label = {
+                            Text(
+                                if (initialPhoneNumber.isNotBlank()) {
+                                    tr("رقم الهاتف (مؤكّد عبر SMS ✓)", "Téléphone (vérifié par SMS ✓)", "Phone (verified via SMS ✓)")
+                                } else {
+                                    tr("رقم الهاتف (خاص ومحمي - اختياري)", "Téléphone (privé - optionnel)", "Phone number (private - optional)")
+                                }
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
@@ -509,7 +536,10 @@ fun OnboardingScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("تغيير حساب Google", color = MaterialTheme.colorScheme.error)
+                Text(
+                    text = tr("تسجيل الخروج / تغيير الحساب", "Se déconnecter / changer de compte", "Sign out / switch account"),
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

@@ -693,10 +693,16 @@ test("Driver taxiType is selectable once before registration and permanently loc
     })
   );
 
-  // Before registering as driver, user can switch taxiType to GRAND once
+  // Before registering documents (driverApplications), user can choose/change taxiType even with role == DRIVER
   await assertSucceeds(
     newDriverDb.collection("users").doc(newDriverUid).update({
       role: "DRIVER",
+      taxiType: "PETIT",
+      updatedAt: new Date(Date.now() - 1600),
+    })
+  );
+  await assertSucceeds(
+    newDriverDb.collection("users").doc(newDriverUid).update({
       taxiType: "GRAND",
       updatedAt: new Date(Date.now() - 1500),
     })
@@ -1099,5 +1105,149 @@ test("SOS alerts are strictly driver-only and isolated by taxi class", async () 
   // Once resolved, another driver can no longer list it as active (get denied for non-owner)
   await assertFails(petit2Db.collection("sosAlerts").doc(petit1Uid).get());
   await assertSucceeds(petit1Db.collection("sosAlerts").doc(petit1Uid).get());
+
+  // Re-activating a RESOLVED SOS alert with a fresh createdAt MUST succeed (fixes Bug #4)
+  await assertSucceeds(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      status: "ACTIVE",
+      lat: 35.1730,
+      lng: -2.9350,
+      note: "إعادة تفعيل نداء الطوارئ",
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(petit2Db.collection("sosAlerts").doc(petit1Uid).get());
+
+  // Non-admin driver cannot spoof taxiType even when re-activating from RESOLVED
+  await assertSucceeds(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      status: "RESOLVED",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      status: "ACTIVE",
+      taxiType: "GRAND",
+      createdAt: new Date(Date.now() - 25),
+      updatedAt: new Date(Date.now() - 25),
+    })
+  );
 });
+
+test("Lost & Found private 1-to-1 chat threads and messages are isolated to reporter and participant", async () => {
+  const ownerUid = "lost_owner_1";
+  const finderUid = "lost_finder_1";
+  const strangerUid = "lost_stranger_1";
+  const itemId = "lost_wallet_1";
+  const ownerDb = testEnv.authenticatedContext(ownerUid).firestore();
+  const finderDb = testEnv.authenticatedContext(finderUid).firestore();
+  const strangerDb = testEnv.authenticatedContext(strangerUid).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    ownerDb.collection("lostItems").doc(itemId).set({
+      reporterId: ownerUid,
+      reporterName: "عزيز",
+      reporterRole: "PASSENGER",
+      title: "محفظة نقود",
+      category: "WALLET",
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Finder opens a private thread with owner and sends first message
+  const threadRef = finderDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid);
+  await assertSucceeds(
+    threadRef.set({
+      itemId,
+      reporterId: ownerUid,
+      participantId: finderUid,
+      participantName: "سائق طاكسي",
+      participantRole: "DRIVER",
+      lastMessage: "وجدت محفظة في الطاكسي",
+      lastSenderId: finderUid,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    threadRef.collection("messages").doc("msg1").set({
+      itemId,
+      threadId: finderUid,
+      senderId: finderUid,
+      senderName: "سائق طاكسي",
+      senderRole: "DRIVER",
+      text: "وجدت محفظة في الطاكسي",
+      createdAt: now,
+    })
+  );
+
+  // Reporter can list threads for their item, read thread/messages, and reply
+  await assertSucceeds(
+    ownerDb.collection("lostItems").doc(itemId).collection("threads")
+      .where("reporterId", "==", ownerUid)
+      .get()
+  );
+  await assertSucceeds(
+    ownerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid)
+      .collection("messages").doc("msg1").get()
+  );
+  await assertSucceeds(
+    ownerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid)
+      .collection("messages").doc("msg2").set({
+        itemId,
+        threadId: finderUid,
+        senderId: ownerUid,
+        senderName: "عزيز",
+        senderRole: "PASSENGER",
+        text: "شكراً لك! المحفظة لونها أسود",
+        createdAt: new Date(Date.now() - 1000),
+      })
+  );
+
+  // Reporter updates thread preview
+  await assertSucceeds(
+    ownerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid).update({
+      lastMessage: "شكراً لك! المحفظة لونها أسود",
+      lastSenderId: ownerUid,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Third-party stranger CANNOT read/list thread or read/write messages
+  await assertFails(
+    strangerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid).get()
+  );
+  await assertFails(
+    strangerDb.collection("lostItems").doc(itemId).collection("threads").get()
+  );
+  await assertFails(
+    strangerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid)
+      .collection("messages").doc("msg1").get()
+  );
+  await assertFails(
+    strangerDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid)
+      .collection("messages").doc("msg_hack").set({
+        itemId,
+        threadId: finderUid,
+        senderId: strangerUid,
+        senderName: "متطفل",
+        senderRole: "PASSENGER",
+        text: "تجربة اختراق",
+        createdAt: new Date(Date.now() - 500),
+      })
+  );
+
+  // Messages are immutable
+  await assertFails(
+    finderDb.collection("lostItems").doc(itemId).collection("threads").doc(finderUid)
+      .collection("messages").doc("msg1").update({
+        text: "تعديل ممنوع",
+      })
+  );
+});
+
 

@@ -7,6 +7,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -204,15 +205,6 @@ class TaxiRepository(
             val userRef = db.collection("users").document(uid)
             val userSnap = userRef.get().await()
             if (userSnap.exists()) {
-                val existingRole = userSnap.getString("role")
-                val existingTaxiType = userSnap.getString("taxiType")
-                val lockedType = if (existingApp != null) {
-                    effectiveTaxiType.name
-                } else if (existingRole == UserRole.DRIVER.name && !existingTaxiType.isNullOrBlank()) {
-                    existingTaxiType
-                } else {
-                    effectiveTaxiType.name
-                }
                 val userUpdate = mutableMapOf<String, Any>(
                     "displayName" to safeName,
                     "role" to UserRole.DRIVER.name,
@@ -222,8 +214,8 @@ class TaxiRepository(
                     "online" to false,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (existingRole != UserRole.DRIVER.name && existingApp == null) {
-                    userUpdate["taxiType"] = lockedType
+                if (existingApp == null) {
+                    userUpdate["taxiType"] = effectiveTaxiType.name
                 }
                 batch.update(userRef, userUpdate)
             }
@@ -281,7 +273,8 @@ class TaxiRepository(
         cinFrontBase64: String? = null,
         cinBackBase64: String? = null,
         trustLicenseBase64: String? = null,
-        taxiPhotoBase64: String? = null
+        taxiPhotoBase64: String? = null,
+        phoneConfirmed: Boolean = false
     ): Result<Unit> {
         var docPath = "users/unknown"
         return try {
@@ -319,16 +312,18 @@ class TaxiRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(
-                piiRef,
-                mapOf(
-                    "userId" to uid,
-                    "email" to email.trim().take(120),
-                    "phone" to phone.trim().take(24),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val piiPayload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "email" to email.trim().take(120),
+                "phone" to phone.trim().take(24),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (phoneConfirmed && phone.trim().isNotBlank()) {
+                piiPayload["phoneConfirmed"] = true
+                piiPayload["phoneConfirmedAt"] = FieldValue.serverTimestamp()
+            }
+            batch.set(piiRef, piiPayload)
 
             if (role == UserRole.DRIVER && !isAdminAccount && safeTaxiNumber.isNotEmpty()) {
                 val appRef = db.collection("driverApplications").document(uid)
@@ -510,13 +505,11 @@ class TaxiRepository(
             val effectiveOnline = role == UserRole.DRIVER && online && canGoOnline
             val snap = ref.get().await()
             val appSnap = db.collection("driverApplications").document(uid).get().await()
-            val isLocked = (snap.exists() && snap.getString("role") == UserRole.DRIVER.name) || appSnap.exists()
-            val lockedType = when {
-                appSnap.exists() && !appSnap.getString("taxiType").isNullOrBlank() ->
-                    TaxiType.safeValueOf(appSnap.getString("taxiType"))
-                snap.exists() && snap.getString("role") == UserRole.DRIVER.name ->
-                    TaxiType.safeValueOf(snap.getString("taxiType"))
-                else -> taxiType
+            val isLocked = appSnap.exists()
+            val lockedType = if (appSnap.exists() && !appSnap.getString("taxiType").isNullOrBlank()) {
+                TaxiType.safeValueOf(appSnap.getString("taxiType"))
+            } else {
+                taxiType
             }
             val batch = db.batch()
             if (snap.exists()) {
@@ -1608,6 +1601,120 @@ class TaxiRepository(
         }
     }
 
+    fun observeLostItemThreads(
+        userId: String,
+        itemId: String,
+        isAdmin: Boolean
+    ): Flow<List<LostItemChatThread>> {
+        val base = db.collection("lostItems").document(itemId).collection("threads")
+        val query = if (isAdmin) base else base.whereEqualTo("reporterId", userId)
+        return query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(LostItemChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(userId, error, OperationType.LIST, "lostItems/$itemId/threads")
+                throw error
+            }
+    }
+
+    fun observeLostItemMessages(
+        userId: String,
+        itemId: String,
+        participantId: String
+    ): Flow<List<LostItemChatMessage>> =
+        db.collection("lostItems")
+            .document(itemId)
+            .collection("threads")
+            .document(participantId)
+            .collection("messages")
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(LostItemChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logStreamErrorIfActive(
+                    userId,
+                    error,
+                    OperationType.LIST,
+                    "lostItems/$itemId/threads/$participantId/messages"
+                )
+                throw error
+            }
+
+    suspend fun sendLostItemMessage(
+        item: LostItemReport,
+        participantId: String,
+        senderName: String,
+        senderRole: UserRole,
+        text: String
+    ): Result<Unit> {
+        var docPath = "lostItems/${item.id}/threads/$participantId"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(500)
+            require(item.id.isNotBlank() && participantId.isNotBlank()) { "معرف البلاغ أو المحادثة غير صالح" }
+            require(cleanText.isNotEmpty()) { "يرجى كتابة رسالة" }
+            val safeName = senderName.trim().ifBlank { "مستخدم" }.take(60)
+            val threadRef = db.collection("lostItems")
+                .document(item.id)
+                .collection("threads")
+                .document(participantId)
+            val msgRef = threadRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val threadSnap = threadRef.get().await()
+            val batch = db.batch()
+            if (!threadSnap.exists()) {
+                require(uid == participantId && item.reporterId != uid) { "لا يمكنك بدء محادثة مع نفسك" }
+                batch.set(
+                    threadRef,
+                    mapOf(
+                        "itemId" to item.id,
+                        "reporterId" to item.reporterId,
+                        "participantId" to participantId,
+                        "participantName" to safeName,
+                        "participantRole" to senderRole.name,
+                        "lastMessage" to cleanText,
+                        "lastSenderId" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                val updates = mutableMapOf<String, Any>(
+                    "lastMessage" to cleanText,
+                    "lastSenderId" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (uid == participantId) {
+                    updates["participantName"] = safeName
+                }
+                batch.update(threadRef, updates)
+            }
+            batch.set(
+                msgRef,
+                mapOf(
+                    "itemId" to item.id,
+                    "threadId" to participantId,
+                    "senderId" to uid,
+                    "senderName" to safeName,
+                    "senderRole" to senderRole.name,
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // ─── Driver-Only, Class-Isolated Emergency SOS (/sosAlerts/{driverId}) ───
 
     fun observeActiveSosAlerts(
@@ -1653,22 +1760,45 @@ class TaxiRepository(
             docPath = ref.path
             val safeLat = lat.coerceIn(-90.0, 90.0)
             val safeLng = lng.coerceIn(-180.0, 180.0)
-            val payload = mutableMapOf<String, Any>(
-                "driverId" to uid,
-                "driverName" to profile.displayName.trim().ifBlank { "سائق طاكسي" }.take(60),
-                "taxiType" to taxiType.name,
-                "lat" to safeLat,
-                "lng" to safeLng,
-                "status" to SosStatus.ACTIVE.name,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (profile.taxiNumber.isNotBlank()) payload["taxiNumber"] = profile.taxiNumber.trim().take(20)
-            if (profile.vehicleModel.isNotBlank()) payload["vehicleModel"] = profile.vehicleModel.trim().take(50)
-            if (area.isNotBlank()) payload["area"] = area.trim().take(100)
-            if (rideId.isNotBlank()) payload["rideId"] = rideId.trim().take(128)
-            if (note.isNotBlank()) payload["note"] = note.trim().take(160)
-            ref.set(payload).await()
+            val safeName = profile.displayName.trim().ifBlank { "سائق طاكسي" }.take(60)
+            val existingSnap = ref.get().await()
+            if (!existingSnap.exists()) {
+                val payload = mutableMapOf<String, Any>(
+                    "driverId" to uid,
+                    "driverName" to safeName,
+                    "taxiType" to taxiType.name,
+                    "lat" to safeLat,
+                    "lng" to safeLng,
+                    "status" to SosStatus.ACTIVE.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (profile.taxiNumber.isNotBlank()) payload["taxiNumber"] = profile.taxiNumber.trim().take(20)
+                if (profile.vehicleModel.isNotBlank()) payload["vehicleModel"] = profile.vehicleModel.trim().take(50)
+                if (area.isNotBlank()) payload["area"] = area.trim().take(100)
+                if (rideId.isNotBlank()) payload["rideId"] = rideId.trim().take(128)
+                if (note.isNotBlank()) payload["note"] = note.trim().take(160)
+                ref.set(payload).await()
+            } else {
+                val existingStatus = existingSnap.getString("status") ?: SosStatus.RESOLVED.name
+                val updates = mutableMapOf<String, Any>(
+                    "driverName" to safeName,
+                    "lat" to safeLat,
+                    "lng" to safeLng,
+                    "status" to SosStatus.ACTIVE.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                updates["taxiNumber"] = profile.taxiNumber.trim().take(20)
+                updates["vehicleModel"] = profile.vehicleModel.trim().take(50)
+                updates["area"] = area.trim().take(100)
+                updates["rideId"] = rideId.trim().take(128)
+                updates["note"] = note.trim().take(160)
+                if (existingStatus == SosStatus.RESOLVED.name) {
+                    updates["createdAt"] = FieldValue.serverTimestamp()
+                    updates["taxiType"] = taxiType.name
+                }
+                ref.update(updates).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1710,6 +1840,10 @@ class TaxiRepository(
             val uid = requireUserId()
             val ref = db.collection("sosAlerts").document(uid)
             docPath = ref.path
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                return Result.success(Unit)
+            }
             ref.update(
                 mapOf(
                     "status" to SosStatus.RESOLVED.name,

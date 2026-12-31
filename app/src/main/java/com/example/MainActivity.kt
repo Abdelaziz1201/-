@@ -70,6 +70,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.audio.RideSoundEvent
 import com.example.audio.RideSoundManager
+import com.example.auth.requiresEmailVerification
 import com.example.auth.signOut
 import com.example.location.LocationHelper
 import com.example.notifications.RideNotificationHelper
@@ -93,6 +94,7 @@ import com.example.ui.screens.AdminApprovalScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DriverVerificationScreen
 import com.example.ui.screens.EarningsScreen
+import com.example.ui.screens.EmailVerificationGateScreen
 import com.example.ui.screens.LostFoundScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
@@ -177,8 +179,28 @@ private fun TaxiNadorAppRoot(
     }
 
     val user = currentUser
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+    var emailVerifiedTick by remember { mutableStateOf(0) }
+
     if (user == null || user.isAnonymous) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        AuthScreen(onAuthSuccess = {
+            currentUser = Firebase.auth.currentUser
+            emailVerifiedTick++
+        })
+    } else if (remember(user.uid, user.isEmailVerified, emailVerifiedTick) { user.requiresEmailVerification() }) {
+        EmailVerificationGateScreen(
+            email = user.email.orEmpty(),
+            onVerified = {
+                currentUser = Firebase.auth.currentUser
+                emailVerifiedTick++
+            },
+            onSignOut = {
+                com.example.service.DriverOnlineService.stop(context)
+                signOut(credentialManager, scope)
+            }
+        )
     } else {
         key(user.uid) {
             AuthenticatedTaxiApp(
@@ -186,6 +208,7 @@ private fun TaxiNadorAppRoot(
                 displayName = user.displayName.orEmpty(),
                 email = user.email.orEmpty(),
                 isEmailVerified = user.isEmailVerified,
+                phoneNumber = user.phoneNumber.orEmpty(),
                 pendingSosAlertId = pendingSosAlertId,
                 onConsumedSosAlertId = onConsumedSosAlertId
             )
@@ -199,6 +222,7 @@ private fun AuthenticatedTaxiApp(
     displayName: String,
     email: String,
     isEmailVerified: Boolean,
+    phoneNumber: String = "",
     pendingSosAlertId: String? = null,
     onConsumedSosAlertId: () -> Unit = {}
 ) {
@@ -226,7 +250,8 @@ private fun AuthenticatedTaxiApp(
                     initialDisplayName = displayName,
                     initialEmail = email,
                     isAdmin = isAdmin,
-                    appContext = app.applicationContext
+                    appContext = app.applicationContext,
+                    initialPhoneNumber = phoneNumber
                 )
             }
         }
@@ -260,6 +285,11 @@ private fun AuthenticatedTaxiApp(
     val driverRatingStats by viewModel.driverRatingStats.collectAsStateWithLifecycle()
     val ratedRideIds by viewModel.ratedRideIds.collectAsStateWithLifecycle()
     val lostItemsState by viewModel.lostItems.collectAsStateWithLifecycle()
+    val selectedLostChatItem by viewModel.selectedLostChatItem.collectAsStateWithLifecycle()
+    val selectedLostChatParticipantId by viewModel.selectedLostChatParticipantId.collectAsStateWithLifecycle()
+    val lostItemThreads by viewModel.lostItemThreads.collectAsStateWithLifecycle()
+    val lostItemMessages by viewModel.lostItemMessages.collectAsStateWithLifecycle()
+    val isSendingLostMessage by viewModel.isSendingLostMessage.collectAsStateWithLifecycle()
     val activeRideContact by viewModel.activeRideContact.collectAsStateWithLifecycle()
     val pendingRateRide by viewModel.pendingRateRide.collectAsStateWithLifecycle()
     val lockedDriverTaxiType by viewModel.lockedDriverTaxiType.collectAsStateWithLifecycle()
@@ -378,11 +408,15 @@ private fun AuthenticatedTaxiApp(
                     initialDisplayName = displayName,
                     email = email,
                     isEmailVerified = isEmailVerified,
+                    initialPhoneNumber = phoneNumber,
                     isAdminAccount = isAdmin,
                     isBusy = isBusy,
                     errorMessage = onboardingError,
                     onConfirm = viewModel::confirmOnboarding,
-                    onSignOut = { signOut(credentialManager, scope) }
+                    onSignOut = {
+                        com.example.service.DriverOnlineService.stop(context)
+                        signOut(credentialManager, scope)
+                    }
                 )
                 return
             }
@@ -642,7 +676,17 @@ private fun AuthenticatedTaxiApp(
                                 isBusy = isBusy,
                                 onCreateReport = viewModel::createLostItem,
                                 onUpdateStatus = viewModel::updateLostItemStatus,
-                                onDeleteItem = viewModel::deleteLostItem
+                                onDeleteItem = viewModel::deleteLostItem,
+                                selectedChatItem = selectedLostChatItem,
+                                selectedChatParticipantId = selectedLostChatParticipantId,
+                                chatThreads = lostItemThreads,
+                                chatMessages = lostItemMessages,
+                                isSendingChatMessage = isSendingLostMessage,
+                                onOpenChat = viewModel::openLostItemChat,
+                                onSelectChatThread = viewModel::selectLostChatThread,
+                                onBackToChatThreads = viewModel::backToLostChatThreads,
+                                onSendChatMessage = viewModel::sendLostItemChatMessage,
+                                onCloseChat = viewModel::closeLostItemChat
                             )
 
                             TaxiTab.EARNINGS -> if (activeRole == UserRole.DRIVER) {

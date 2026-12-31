@@ -283,6 +283,27 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidLostItemThread(data, itemId, participantId) {
+      return data.itemId == itemId &&
+             data.participantId == participantId &&
+             data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.participantName is string && data.participantName.size() >= 1 && data.participantName.size() <= 60 &&
+             data.participantRole in ['DRIVER', 'PASSENGER'] &&
+             isOptionalString(data, 'lastMessage', 500) &&
+             isOptionalString(data, 'lastSenderId', 128) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLostItemMessage(data, itemId, threadId) {
+      return data.itemId == itemId &&
+             data.threadId == threadId &&
+             data.senderId is string && data.senderId == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.senderRole in ['DRIVER', 'PASSENGER'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             isValidTimestamp(data.createdAt);
+    }
+
     function isValidRideContactInfo(data, rideId) {
       return data.rideId == rideId &&
              isValidId(rideId) &&
@@ -329,7 +350,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         !(existing().role == 'DRIVER' || exists(/databases/$(database)/documents/driverApplications/$(userId))) ||
+                         !exists(/databases/$(database)/documents/driverApplications/$(userId)) ||
                          incoming().taxiType == existing().taxiType
                        ) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
@@ -788,6 +809,88 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(itemId) && (
         existing().reporterId == request.auth.uid || isAdmin()
       );
+
+      // Private 1-to-1 threads between an interested user (participantId) and the item reporter.
+      match /threads/{participantId} {
+        allow get: if isSignedIn() && isValidId(itemId) && isValidId(participantId) && (
+          request.auth.uid == participantId ||
+          get(/databases/$(database)/documents/lostItems/$(itemId)).data.reporterId == request.auth.uid ||
+          isAdmin()
+        );
+
+        allow list: if isSignedIn() && isValidId(itemId) && (
+          resource.data.participantId == request.auth.uid ||
+          resource.data.reporterId == request.auth.uid ||
+          isAdmin()
+        );
+
+        allow create: if isSignedIn() &&
+                         isValidId(itemId) &&
+                         isValidId(participantId) &&
+                         request.auth.uid == participantId &&
+                         exists(/databases/$(database)/documents/lostItems/$(itemId)) &&
+                         incoming().reporterId == get(/databases/$(database)/documents/lostItems/$(itemId)).data.reporterId &&
+                         incoming().reporterId != request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'itemId', 'reporterId', 'participantId', 'participantName', 'participantRole', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'itemId', 'reporterId', 'participantId', 'participantName',
+                           'participantRole', 'lastMessage', 'lastSenderId', 'updatedAt'
+                         ]) &&
+                         isValidLostItemThread(incoming(), itemId, participantId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(itemId) &&
+                         isValidId(participantId) &&
+                         (request.auth.uid == participantId || existing().reporterId == request.auth.uid) &&
+                         incoming().itemId == existing().itemId &&
+                         incoming().participantId == existing().participantId &&
+                         incoming().reporterId == existing().reporterId &&
+                         incoming().participantRole == existing().participantRole &&
+                         incoming().lastSenderId == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'participantName', 'lastMessage', 'lastSenderId', 'updatedAt'
+                         ]) &&
+                         isValidLostItemThread(incoming(), itemId, participantId);
+
+        allow delete: if isSignedIn() && isValidId(itemId) && isValidId(participantId) && (
+          request.auth.uid == participantId ||
+          existing().reporterId == request.auth.uid ||
+          isAdmin()
+        );
+
+        match /messages/{messageId} {
+          allow get, list: if isSignedIn() && isValidId(itemId) && isValidId(participantId) && (
+            request.auth.uid == participantId ||
+            get(/databases/$(database)/documents/lostItems/$(itemId)).data.reporterId == request.auth.uid ||
+            isAdmin()
+          );
+
+          allow create: if isSignedIn() &&
+                           isValidId(itemId) &&
+                           isValidId(participantId) &&
+                           isValidId(messageId) &&
+                           exists(/databases/$(database)/documents/lostItems/$(itemId)) &&
+                           (
+                             request.auth.uid == participantId ||
+                             get(/databases/$(database)/documents/lostItems/$(itemId)).data.reporterId == request.auth.uid
+                           ) &&
+                           incoming().keys().hasAll([
+                             'itemId', 'threadId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'itemId', 'threadId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'
+                           ]) &&
+                           isValidLostItemMessage(incoming(), itemId, participantId);
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() && isValidId(itemId) && isValidId(participantId) && isValidId(messageId) && (
+            existing().senderId == request.auth.uid || isAdmin()
+          );
+        }
+      }
     }
 
     // ─── /sosAlerts/{driverId} ───────────────────────────────────────────────
@@ -820,13 +923,30 @@ service cloud.firestore {
       allow update: if isOwner(driverId) &&
                        isValidId(driverId) &&
                        incoming().driverId == existing().driverId &&
-                       incoming().taxiType == existing().taxiType &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'driverName', 'taxiNumber', 'vehicleModel', 'area', 'note', 'rideId', 'lat', 'lng', 'status', 'updatedAt'
-                       ]) &&
                        isValidSosAlert(incoming()) &&
-                       isApprovedDriverForTaxiType(request.auth.uid, existing().taxiType);
+                       (
+                         (
+                           incoming().taxiType == existing().taxiType &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'driverName', 'taxiNumber', 'vehicleModel', 'area', 'note', 'rideId', 'lat', 'lng', 'status', 'updatedAt'
+                           ]) &&
+                           isApprovedDriverForTaxiType(request.auth.uid, existing().taxiType)
+                         ) ||
+                         (
+                           existing().status == 'RESOLVED' &&
+                           incoming().status == 'ACTIVE' &&
+                           isValidTimestamp(incoming().createdAt) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'driverName', 'taxiType', 'taxiNumber', 'vehicleModel', 'area', 'note', 'rideId', 'lat', 'lng', 'status', 'createdAt', 'updatedAt'
+                           ]) &&
+                           (
+                             incoming().taxiType == existing().taxiType ||
+                             (isAdmin() && !exists(/databases/$(database)/documents/driverApplications/$(driverId)))
+                           ) &&
+                           isApprovedDriverForTaxiType(request.auth.uid, incoming().taxiType)
+                         )
+                       );
 
       allow delete: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
     }

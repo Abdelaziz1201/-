@@ -374,6 +374,21 @@ object MoroccanPhoneHelper {
         return norm.isNotEmpty() && moroccanRegex.matches(norm)
     }
 
+    fun toE164(raw: String): String {
+        val norm = normalize(raw)
+        return when {
+            norm.startsWith("0") && norm.length == 10 -> "+212" + norm.drop(1)
+            norm.startsWith("+") -> norm
+            norm.startsWith("00") -> "+" + norm.drop(2)
+            else -> norm
+        }
+    }
+
+    fun isValidE164(raw: String): Boolean {
+        val e164 = toE164(raw)
+        return Regex("^\\+[1-9]\\d{7,14}$").matches(e164)
+    }
+
     fun toDialUri(raw: String): String {
         val norm = normalize(raw)
         return "tel:$norm"
@@ -433,6 +448,33 @@ data class LostItemReport(
     val status: String = LostItemStatus.OPEN.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LostItemChatThread(
+    @DocumentId val id: String = "",
+    val itemId: String = "",
+    val reporterId: String = "",
+    val participantId: String = "",
+    val participantName: String = "",
+    val participantRole: String = UserRole.PASSENGER.name,
+    val lastMessage: String = "",
+    val lastSenderId: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LostItemChatMessage(
+    @DocumentId val id: String = "",
+    val itemId: String = "",
+    val threadId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderRole: String = UserRole.PASSENGER.name,
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep

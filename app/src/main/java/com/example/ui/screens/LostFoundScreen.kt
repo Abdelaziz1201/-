@@ -21,8 +21,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Schedule
@@ -35,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,12 +58,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.LostItemCategory
+import com.example.data.LostItemChatMessage
+import com.example.data.LostItemChatThread
 import com.example.data.LostItemReport
 import com.example.data.LostItemStatus
 import com.example.data.UiState
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.localizedLabel
 import com.example.i18n.tr
+import com.example.ui.components.LostItemChatBottomSheet
 
 private enum class LostFilter { ALL, OPEN, FOUND }
 
@@ -79,7 +85,17 @@ fun LostFoundScreen(
         contactHint: String
     ) -> Unit,
     onUpdateStatus: (itemId: String, status: LostItemStatus) -> Unit,
-    onDeleteItem: (itemId: String) -> Unit
+    onDeleteItem: (itemId: String) -> Unit,
+    selectedChatItem: LostItemReport? = null,
+    selectedChatParticipantId: String? = null,
+    chatThreads: List<LostItemChatThread> = emptyList(),
+    chatMessages: List<LostItemChatMessage> = emptyList(),
+    isSendingChatMessage: Boolean = false,
+    onOpenChat: (LostItemReport) -> Unit = {},
+    onSelectChatThread: (String) -> Unit = {},
+    onBackToChatThreads: () -> Unit = {},
+    onSendChatMessage: (String) -> Unit = {},
+    onCloseChat: () -> Unit = {}
 ) {
     val lang = LocalAppLanguage.current
     var filter by remember { mutableStateOf(LostFilter.ALL) }
@@ -223,6 +239,7 @@ fun LostFoundScreen(
                                     item = item,
                                     isOwner = item.reporterId == currentUserId,
                                     canDelete = item.reporterId == currentUserId || isAdmin,
+                                    onOpenChat = { onOpenChat(item) },
                                     onMarkFound = { onUpdateStatus(item.id, LostItemStatus.FOUND) },
                                     onClose = { onUpdateStatus(item.id, LostItemStatus.CLOSED) },
                                     onDelete = { onDeleteItem(item.id) }
@@ -260,6 +277,21 @@ fun LostFoundScreen(
             }
         )
     }
+    if (selectedChatItem != null) {
+        LostItemChatBottomSheet(
+            item = selectedChatItem,
+            currentUserId = currentUserId,
+            isOwnerOrAdmin = selectedChatItem.reporterId == currentUserId,
+            threads = chatThreads,
+            activeParticipantId = selectedChatParticipantId,
+            messages = chatMessages,
+            isSending = isSendingChatMessage,
+            onSelectThread = onSelectChatThread,
+            onBackToThreads = onBackToChatThreads,
+            onSendMessage = onSendChatMessage,
+            onDismiss = onCloseChat
+        )
+    }
 }
 
 @Composable
@@ -267,6 +299,7 @@ private fun LostItemCard(
     item: LostItemReport,
     isOwner: Boolean,
     canDelete: Boolean,
+    onOpenChat: () -> Unit,
     onMarkFound: () -> Unit,
     onClose: () -> Unit,
     onDelete: () -> Unit
@@ -429,6 +462,48 @@ private fun LostItemCard(
                         }
                     }
                 }
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+            )
+
+            Button(
+                onClick = onOpenChat,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isOwner) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary,
+                    contentColor = if (isOwner) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("lost_item_chat_button_${item.id}")
+            ) {
+                Icon(
+                    imageVector = if (isOwner) Icons.Rounded.Forum else Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isOwner) {
+                        tr(
+                            "المحادثات مع المتواصلين",
+                            "Discussions reçues",
+                            "View Messages"
+                        )
+                    } else {
+                        tr(
+                            "محادثة للتواصل مع المعلن",
+                            "Contacter l'annonceur",
+                            "Chat with Poster"
+                        )
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
