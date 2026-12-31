@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,11 +79,14 @@ import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
 import com.example.i18n.tr
 import com.example.location.GeoPoint
 import com.example.ui.TaxiFilter
 import com.example.ui.components.CreateRideBottomSheet
 import com.example.ui.components.CustomBidBottomSheet
+import com.example.ui.components.EmergencySosDialog
 import com.example.ui.components.FocusedRoutePoints
 import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.OnlineTogglePill
@@ -122,7 +126,10 @@ fun RadarScreen(
     userLocation: GeoPoint?,
     lockedDriverTaxiType: TaxiType? = null,
     sosAlerts: List<SosAlert> = emptyList(),
+    myActiveSosAlert: SosAlert? = null,
     focusedSosAlertId: String? = null,
+    onTriggerSos: (rideId: String, area: String, note: String) -> Unit = { _, _, _ -> },
+    onResolveSos: () -> Unit = {},
     driverRatingStats: Map<String, Pair<Double, Int>> = emptyMap(),
     onAutoCancelExpiredRide: (RideRequest) -> Unit = {},
     onOpenLostFound: () -> Unit = {},
@@ -158,6 +165,7 @@ fun RadarScreen(
     onOpenActiveRide: () -> Unit
 ) {
     val context = LocalContext.current
+    val lang = LocalAppLanguage.current
     val role = UserRole.safeValueOf(profile?.role)
     val isOnline = profile?.online ?: true
     val brand = TaxiNadorThemeExtras.brandColors
@@ -178,6 +186,7 @@ fun RadarScreen(
 
     var bidTargetRide by remember { mutableStateOf<RideRequest?>(null) }
     var showCreateRideSheet by remember { mutableStateOf(false) }
+    var showSosDialog by remember { mutableStateOf(false) }
     var prefillPickup by remember { mutableStateOf<NadorLandmark?>(null) }
     var prefillDropoff by remember { mutableStateOf<NadorLandmark?>(null) }
 
@@ -311,8 +320,8 @@ fun RadarScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val overlap = 26.dp
-        val mapHeight = (maxHeight * 0.36f).coerceIn(220.dp, 315.dp)
+        val overlap = 20.dp
+        val mapHeight = (maxHeight * 0.45f).coerceIn(260.dp, 390.dp)
 
         // ── Top Full-Bleed Live Interactive Map ──────────────────────────────
         Box(
@@ -402,17 +411,26 @@ fun RadarScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = mapHeight - overlap),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 10.dp
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // 1) Greeting Header + Passengers Counter Pill
-                item {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Fixed sheet handle + greeting header (never clipped under rounded corners)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -427,7 +445,7 @@ fun RadarScreen(
                         ) {
                             Text(
                                 text = tr("مرحباً", "BIENVENUE", "WELCOME"),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1
@@ -435,7 +453,7 @@ fun RadarScreen(
                             if (firstName.isNotBlank()) {
                                 Text(
                                     text = firstName,
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -485,7 +503,7 @@ fun RadarScreen(
                                 modifier = Modifier.testTag("driver_requests_badge")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -507,137 +525,13 @@ fun RadarScreen(
                     }
                 }
 
-                // 2) Taxi Category Cards (Petit Taxi / Grand Taxi) + Zone Dropdown
-                item {
-                    val petitSelected = if (role == UserRole.PASSENGER) {
-                        passengerTaxiType == TaxiType.PETIT
-                    } else {
-                        effectiveDriverTaxiType == TaxiType.PETIT
-                    }
-                    val grandSelected = if (role == UserRole.PASSENGER) {
-                        passengerTaxiType == TaxiType.GRAND
-                    } else {
-                        effectiveDriverTaxiType == TaxiType.GRAND
-                    }
-
-                    val lockedPetitMsg = tr(
-                        "حسابك مثبّت كسائق طاكسي صغير",
-                        "Compte verrouillé en Petit Taxi",
-                        "Locked to Petit Taxi"
-                    )
-                    val blockedPetitMsg = tr(
-                        "لا يمكنك عرض رحلات الطاكسي الصغير — حسابك طاكسي كبير",
-                        "Accès réservé aux Petit Taxi",
-                        "Grand Taxi account cannot view Petit Taxi rides"
-                    )
-                    val lockedGrandMsg = tr(
-                        "حسابك مثبّت كسائق طاكسي كبير",
-                        "Compte verrouillé en Grand Taxi",
-                        "Locked to Grand Taxi"
-                    )
-                    val blockedGrandMsg = tr(
-                        "لا يمكنك عرض رحلات الطاكسي الكبير — حسابك طاكسي صغير",
-                        "Accès réservé aux Grand Taxi",
-                        "Petit Taxi account cannot view Grand Taxi rides"
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TaxiCategoryCard(
-                            label = tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
-                            imageRes = R.drawable.img_petit_taxi_side_1798732350291,
-                            selected = petitSelected,
-                            onClick = {
-                                if (role == UserRole.PASSENGER) {
-                                    passengerTaxiType = TaxiType.PETIT
-                                } else {
-                                    onLocationMessage(
-                                        if (effectiveDriverTaxiType == TaxiType.PETIT) lockedPetitMsg else blockedPetitMsg
-                                    )
-                                }
-                            },
-                            testTag = "taxi_card_petit",
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        TaxiCategoryCard(
-                            label = tr("طاكسي كبير", "Grand Taxi", "Grand Taxi"),
-                            imageRes = R.drawable.img_grand_taxi_side_1798732355264,
-                            selected = grandSelected,
-                            onClick = {
-                                if (role == UserRole.PASSENGER) {
-                                    passengerTaxiType = TaxiType.GRAND
-                                } else {
-                                    onLocationMessage(
-                                        if (effectiveDriverTaxiType == TaxiType.GRAND) lockedGrandMsg else blockedGrandMsg
-                                    )
-                                }
-                            },
-                            testTag = "taxi_card_grand",
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Box(modifier = Modifier.weight(1.05f)) {
-                            Surface(
-                                onClick = { zoneMenuExpanded = true },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .testTag("radar_zone_selector")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = tr(selectedZone.labelAr, selectedZone.labelFr, selectedZone.labelEn),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = tr("اختيار المنطقة", "Choisir la zone", "Select zone"),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = zoneMenuExpanded,
-                                onDismissRequest = { zoneMenuExpanded = false }
-                            ) {
-                                radarZoneOptions.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = tr(option.labelAr, option.labelFr, option.labelEn),
-                                                fontWeight = if (option.key == selectedZone.key) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (option.key == selectedZone.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedZone = option
-                                            zoneMenuExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
 
                 // 3) Preserved Active / Open Ride & Incoming Bids (always visible when present!)
                 if (role == UserRole.PASSENGER) {
@@ -1165,14 +1059,10 @@ fun RadarScreen(
                         }
 
                         2 -> { // Driver Routes Reference
-                            val driverTaxiType = when (taxiFilter) {
-                                TaxiFilter.GRAND -> TaxiType.GRAND
-                                else -> TaxiType.PETIT
-                            }
                             items(filteredPresetRoutes, key = { it.id }) { route ->
                                 PresetRouteRow(
                                     route = route,
-                                    taxiType = driverTaxiType,
+                                    taxiType = effectiveDriverTaxiType,
                                     passengers = 1,
                                     isFavorite = favoriteIds.contains(route.id),
                                     onSelect = { openRideSheetFor(route) },
@@ -1189,7 +1079,175 @@ fun RadarScreen(
                     }
                 }
 
-                item { Spacer(modifier = Modifier.height(12.dp)) }
+                item { Spacer(modifier = Modifier.height(6.dp)) }
+            }
+
+            val showPetitCard = role == UserRole.PASSENGER || effectiveDriverTaxiType == TaxiType.PETIT
+            val showGrandCard = role == UserRole.PASSENGER || effectiveDriverTaxiType == TaxiType.GRAND
+
+            val lockedPetitMsg = tr(
+                "حسابك مثبّت كسائق طاكسي صغير",
+                "Compte verrouillé en Petit Taxi",
+                "Locked to Petit Taxi"
+            )
+            val lockedGrandMsg = tr(
+                "حسابك مثبّت كسائق طاكسي كبير",
+                "Compte verrouillé en Grand Taxi",
+                "Locked to Grand Taxi"
+            )
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 3.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("radar_bottom_selector_bar")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showPetitCard) {
+                            TaxiCategoryCard(
+                                label = tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                                imageRes = R.drawable.img_petit_taxi_side_1798732350291,
+                                selected = if (role == UserRole.PASSENGER) passengerTaxiType == TaxiType.PETIT else true,
+                                onClick = {
+                                    if (role == UserRole.PASSENGER) {
+                                        passengerTaxiType = TaxiType.PETIT
+                                    } else {
+                                        onLocationMessage(lockedPetitMsg)
+                                    }
+                                },
+                                testTag = "taxi_card_petit",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (showGrandCard) {
+                            TaxiCategoryCard(
+                                label = tr("طاكسي كبير", "Grand Taxi", "Grand Taxi"),
+                                imageRes = R.drawable.img_grand_taxi_side_1798732355264,
+                                selected = if (role == UserRole.PASSENGER) passengerTaxiType == TaxiType.GRAND else true,
+                                onClick = {
+                                    if (role == UserRole.PASSENGER) {
+                                        passengerTaxiType = TaxiType.GRAND
+                                    } else {
+                                        onLocationMessage(lockedGrandMsg)
+                                    }
+                                },
+                                testTag = "taxi_card_grand",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (role == UserRole.DRIVER) {
+                            val isMySosActive = myActiveSosAlert != null
+                            Surface(
+                                onClick = { showSosDialog = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isMySosActive) Color(0xFF059669) else MaterialTheme.colorScheme.error,
+                                contentColor = Color.White,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 66.dp)
+                                    .testTag("radar_driver_sos_button")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = tr("زر الطوارئ SOS", "Bouton d'urgence SOS", "Emergency SOS button"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = if (isMySosActive) {
+                                            tr("SOS نشط • إيقاف", "SOS actif • Stop", "SOS Active • Stop")
+                                        } else {
+                                            tr("طوارئ SOS", "Urgence SOS", "SOS")
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.weight(1.05f)) {
+                                Surface(
+                                    onClick = { zoneMenuExpanded = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .testTag("radar_zone_selector")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = tr(selectedZone.labelAr, selectedZone.labelFr, selectedZone.labelEn),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = tr("اختيار المنطقة", "Choisir la zone", "Select zone"),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = zoneMenuExpanded,
+                                    onDismissRequest = { zoneMenuExpanded = false }
+                                ) {
+                                    radarZoneOptions.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = tr(option.labelAr, option.labelFr, option.labelEn),
+                                                    fontWeight = if (option.key == selectedZone.key) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (option.key == selectedZone.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedZone = option
+                                                zoneMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
     }
@@ -1234,6 +1292,26 @@ fun RadarScreen(
                 onCreateRide(pArea, pKey, pLat, pLng, dArea, dKey, dLat, dLng, dist, type, passengers, fare, note)
                 showCreateRideSheet = false
             }
+        )
+    }
+
+    if (showSosDialog && role == UserRole.DRIVER) {
+        val taxiTypeLabel = effectiveDriverTaxiType.localizedLabel(lang)
+        val fallbackArea = profile?.preferredZone.orEmpty().ifBlank { "الناظور" }
+        EmergencySosDialog(
+            driverName = profile?.displayName.orEmpty().ifBlank { "سائق" },
+            taxiNumber = profile?.taxiNumber.orEmpty(),
+            taxiTypeLabel = taxiTypeLabel,
+            pickupArea = fallbackArea,
+            dropoffArea = "",
+            currentLocation = userLocation,
+            isMySosActive = myActiveSosAlert != null,
+            isBusy = isBusy,
+            onTriggerSos = { note ->
+                onTriggerSos("", fallbackArea, note)
+            },
+            onResolveSos = onResolveSos,
+            onDismiss = { showSosDialog = false }
         )
     }
 }

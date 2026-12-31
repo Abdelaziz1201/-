@@ -96,21 +96,21 @@ fun TaxiCategoryCard(
         tonalElevation = if (selected) 3.dp else 0.dp,
         shadowElevation = if (selected) 2.dp else 0.dp,
         modifier = modifier
-            .heightIn(min = 78.dp)
+            .heightIn(min = 66.dp)
             .testTag(testTag)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
@@ -122,13 +122,13 @@ fun TaxiCategoryCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .height(30.dp)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 color = contentColor,
                 maxLines = 1,
@@ -823,27 +823,28 @@ fun EmptyRidesCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_empty_rides),
                 contentDescription = stringResource(R.string.cd_empty_rides),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(145.dp)
-                    .clip(RoundedCornerShape(18.dp)),
+                    .height(120.dp)
+                    .clip(RoundedCornerShape(16.dp)),
                 contentScale = ContentScale.Crop
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )

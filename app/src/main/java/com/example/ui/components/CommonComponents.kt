@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -105,18 +106,25 @@ fun OnlineTogglePill(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val brand = TaxiNadorThemeExtras.brandColors
-    val bg = if (isOnline) brand.limeVolt else MaterialTheme.colorScheme.surfaceVariant
-    val fg = if (isOnline) brand.onLimeVolt else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg = if (isOnline) Color(0xFF16A34A) else Color(0xFFDC2626)
+    val fg = Color.White
+    val label = if (isOnline) {
+        com.example.i18n.tr("متصل", "En ligne", "Online")
+    } else {
+        com.example.i18n.tr("غير متصل", "Hors ligne", "Offline")
+    }
 
     Surface(
         onClick = { onToggle(!isOnline) },
         shape = RoundedCornerShape(24.dp),
         color = bg,
-        modifier = modifier.testTag("online_status_toggle")
+        shadowElevation = 4.dp,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("online_status_toggle")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -124,11 +132,12 @@ fun OnlineTogglePill(
                 modifier = Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(if (isOnline) Color.White else MaterialTheme.colorScheme.outline)
+                    .background(Color.White)
             )
             Text(
-                text = if (isOnline) "متصل" else "غير متصل",
+                text = label,
                 style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
                 color = fg
             )
         }

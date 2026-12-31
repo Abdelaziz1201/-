@@ -405,6 +405,16 @@ private fun AuthenticatedTaxiApp(
     }
     val needsDriverVerification = activeRole == UserRole.DRIVER && !isDriverApproved
 
+    LaunchedEffect(activeRole, isDriverApproved, profile?.online, lockedDriverTaxiType) {
+        val isDriverOnline = activeRole == UserRole.DRIVER && isDriverApproved && (profile?.online == true)
+        if (isDriverOnline) {
+            val driverType = lockedDriverTaxiType ?: com.example.data.TaxiType.safeValueOf(profile?.taxiType)
+            com.example.service.DriverOnlineService.start(context, currentUserId, driverType)
+        } else {
+            com.example.service.DriverOnlineService.stop(context)
+        }
+    }
+
     LaunchedEffect(activeRole, isDriverApproved) {
         if (activeRole == UserRole.DRIVER && isDriverApproved &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -556,7 +566,10 @@ private fun AuthenticatedTaxiApp(
                                     userLocation = userLocation,
                                     lockedDriverTaxiType = lockedDriverTaxiType,
                                     sosAlerts = activeSosAlerts,
+                                    myActiveSosAlert = myActiveSosAlert,
                                     focusedSosAlertId = focusedSosAlertId,
+                                    onTriggerSos = viewModel::triggerDriverSos,
+                                    onResolveSos = viewModel::resolveMySos,
                                     driverRatingStats = driverRatingStats,
                                     onAutoCancelExpiredRide = viewModel::autoCancelExpiredRide,
                                     onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
@@ -705,6 +718,7 @@ private fun AuthenticatedTaxiApp(
                                 isBusy = isBusy,
                                 onSaveProfile = viewModel::saveDriverProfile,
                                 onSignOut = {
+                                    com.example.service.DriverOnlineService.stop(context)
                                     signOut(credentialManager, scope)
                                 }
                             )

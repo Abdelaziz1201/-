@@ -29,6 +29,11 @@ object RideNotificationHelper {
     private const val SOS_CHANNEL_NAME = "إنذار طوارئ السائقين (SOS)"
     private const val SOS_CHANNEL_DESC = "صوت إنذار عالٍ وإشعار فوري عند ضغط زميل من نفس الصنف على زر الطوارئ"
 
+    private const val ONLINE_CHANNEL_ID = "taxi_nador_driver_online"
+    private const val ONLINE_CHANNEL_NAME = "حالة الاتصال في الخلفية"
+    private const val ONLINE_CHANNEL_DESC = "يبقي السائق متصلاً لاستقبال الطلبات وإنذارات الطوارئ حتى بعد إغلاق التطبيق"
+    const val ONLINE_NOTIFICATION_ID = 4201
+
     const val EXTRA_SOS_ALERT_ID = "extra_sos_alert_id"
     const val EXTRA_SOS_LAT = "extra_sos_lat"
     const val EXTRA_SOS_LNG = "extra_sos_lng"
@@ -56,6 +61,24 @@ object RideNotificationHelper {
             nm.createNotificationChannel(channel)
         }
         ensureSosChannel(context)
+        ensureOnlineChannel(context)
+    }
+
+    fun ensureOnlineChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(ONLINE_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            ONLINE_CHANNEL_ID,
+            ONLINE_CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = ONLINE_CHANNEL_DESC
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
+        nm.createNotificationChannel(channel)
     }
 
     fun ensureSosChannel(context: Context) {
@@ -181,5 +204,39 @@ object RideNotificationHelper {
         runCatching {
             NotificationManagerCompat.from(context).cancel(("sos_$alertId").hashCode())
         }
+    }
+
+    fun buildOnlineServiceNotification(
+        context: Context,
+        taxiType: TaxiType,
+        stopPendingIntent: PendingIntent
+    ): android.app.Notification {
+        ensureOnlineChannel(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            ONLINE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, ONLINE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("متصل الآن • ${taxiType.labelAr}")
+            .setContentText("تستقبل طلبات الرحلات وإنذارات الطوارئ SOS في الخلفية")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setSilent(true)
+            .setColor(AndroidColor.parseColor("#16A34A"))
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "غير متصل (إيقاف)",
+                stopPendingIntent
+            )
+            .build()
     }
 }

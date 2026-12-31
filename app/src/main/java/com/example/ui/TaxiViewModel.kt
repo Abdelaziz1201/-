@@ -574,10 +574,12 @@ class TaxiViewModel(
                 }
                 freshOpen.forEach { ride ->
                     if (alertedOpenRideIds.add(ride.id)) {
-                        appContext?.let { ctx ->
-                            RideNotificationHelper.showNewRideNotification(ctx, ride)
+                        if (!com.example.service.DriverOnlineService.isRunning) {
+                            appContext?.let { ctx ->
+                                RideNotificationHelper.showNewRideNotification(ctx, ride)
+                            }
+                            emitSoundOnce("newride_${ride.id}", RideSoundEvent.NEW_MESSAGE)
                         }
-                        emitSoundOnce("newride_${ride.id}", RideSoundEvent.NEW_MESSAGE)
                     }
                 }
             }
@@ -629,8 +631,10 @@ class TaxiViewModel(
                 val shouldRingNow = colleagueAlerts.any { alert ->
                     val id = alert.id.ifBlank { alert.driverId }
                     if (alertedSosAlertIds.add(id)) {
-                        appContext?.let { ctx ->
-                            RideNotificationHelper.showSosAlertNotification(ctx, alert)
+                        if (!com.example.service.DriverOnlineService.isRunning) {
+                            appContext?.let { ctx ->
+                                RideNotificationHelper.showSosAlertNotification(ctx, alert)
+                            }
                         }
                         true
                     } else {
@@ -638,7 +642,7 @@ class TaxiViewModel(
                     }
                 }
                 hasLoadedInitialSosAlerts = true
-                if (shouldRingNow) {
+                if (shouldRingNow && !com.example.service.DriverOnlineService.isRunning) {
                     appContext?.let { ctx -> RideSoundManager.startSosAlarm(ctx) }
                 }
             }
@@ -920,10 +924,22 @@ class TaxiViewModel(
             emitMessage("لا يمكنك الاتصال قبل موافقة الإدارة على وثائقك")
             return
         }
+        val profile = currentProfileOrDefault()
+        val effectiveDriverType = lockedDriverTaxiType.value ?: TaxiType.safeValueOf(profile.taxiType)
         viewModelScope.launch {
-            repository.setOnlineStatus(online, currentProfileOrDefault(), canGoOnline = isDriverApproved.value)
+            repository.setOnlineStatus(online, profile.copy(taxiType = effectiveDriverType.name), canGoOnline = isDriverApproved.value)
                 .onSuccess {
-                    emitMessage(if (online) "أصبحت الآن متصلاً وتظهر للركاب في الناظور" else "تم تحويل حالتك إلى غير متصل")
+                    appContext?.let { ctx ->
+                        if (online) {
+                            com.example.service.DriverOnlineService.start(ctx, currentUserId, effectiveDriverType)
+                        } else {
+                            com.example.service.DriverOnlineService.stop(ctx)
+                        }
+                    }
+                    emitMessage(
+                        if (online) "أصبحت الآن متصلاً وتبقى متصلاً في الخلفية حتى عند إغلاق التطبيق"
+                        else "تم تحويل حالتك إلى غير متصل وإيقاف الاتصال في الخلفية"
+                    )
                 }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
         }
@@ -933,6 +949,9 @@ class TaxiViewModel(
         viewModelScope.launch {
             repository.switchRole(role, currentProfileOrDefault(), canGoOnline = isDriverApproved.value)
                 .onSuccess {
+                    if (role == UserRole.PASSENGER) {
+                        appContext?.let { ctx -> com.example.service.DriverOnlineService.stop(ctx) }
+                    }
                     emitMessage(
                         if (role == UserRole.DRIVER) {
                             if (isDriverApproved.value) "تم التبديل إلى وضع السائق"
