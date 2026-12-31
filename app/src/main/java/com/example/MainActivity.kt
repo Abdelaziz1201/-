@@ -598,6 +598,14 @@ private fun AuthenticatedTaxiApp(
                                 appRelease = appRelease,
                                 hasActiveBroadcast = activeBroadcastForRole != null,
                                 themeMode = themeMode,
+                                driverRating = driverRatingStats[currentUserId],
+                                historyRides = if (activeRole == UserRole.DRIVER) {
+                                    (driverRidesState as? UiState.Success)?.data.orEmpty()
+                                } else {
+                                    (passengerRidesState as? UiState.Success)?.data.orEmpty()
+                                },
+                                ratedRideIds = ratedRideIds,
+                                userLocation = userLocation,
                                 onSelectThemeMode = { mode -> AppThemeManager.setThemeMode(context, mode) },
                                 onCheckUpdate = {
                                     if (isNewerReleaseAvailable(appRelease)) {
@@ -613,7 +621,10 @@ private fun AuthenticatedTaxiApp(
                                     }
                                 },
                                 onOpenBroadcast = { forceShowBroadcastDialog = true },
+                                onOpenRadar = { viewModel.selectTab(TaxiTab.RADAR) },
                                 onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
+                                onSwitchRole = viewModel::switchRole,
+                                onRequestRateRide = viewModel::requestRateRide,
                                 onSaveAvatar = viewModel::saveAvatarPhoto,
                                 onConfirmPhone = viewModel::confirmCustomerPhone,
                                 onShowMessage = viewModel::showMessage,
