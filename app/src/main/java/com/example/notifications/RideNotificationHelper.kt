@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
@@ -16,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.RideRequest
+import com.example.data.SosAlert
 import com.example.data.TaxiType
 
 object RideNotificationHelper {
@@ -23,22 +25,60 @@ object RideNotificationHelper {
     private const val CHANNEL_NAME = "طلبات الرحلات الجديدة"
     private const val CHANNEL_DESC = "إشعارات فورية للسائق عند تقديم راكب لرحلة جديدة"
 
+    private const val SOS_CHANNEL_ID = "taxi_nador_sos_alarm"
+    private const val SOS_CHANNEL_NAME = "إنذار طوارئ السائقين (SOS)"
+    private const val SOS_CHANNEL_DESC = "صوت إنذار عالٍ وإشعار فوري عند ضغط زميل من نفس الصنف على زر الطوارئ"
+
+    const val EXTRA_SOS_ALERT_ID = "extra_sos_alert_id"
+    const val EXTRA_SOS_LAT = "extra_sos_lat"
+    const val EXTRA_SOS_LNG = "extra_sos_lng"
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = CHANNEL_DESC
+                enableVibration(true)
+                setSound(
+                    soundUri,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+            }
+            nm.createNotificationChannel(channel)
+        }
+        ensureSosChannel(context)
+    }
+
+    fun ensureSosChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(SOS_CHANNEL_ID) != null) return
+        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val channel = NotificationChannel(
-            CHANNEL_ID,
-            CHANNEL_NAME,
+            SOS_CHANNEL_ID,
+            SOS_CHANNEL_NAME,
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = CHANNEL_DESC
+            description = SOS_CHANNEL_DESC
+            enableLights(true)
+            lightColor = AndroidColor.RED
             enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 200, 600, 200, 600)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             setSound(
-                soundUri,
+                alarmUri,
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
@@ -89,6 +129,57 @@ object RideNotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(ride.id.hashCode(), notification)
+        }
+    }
+
+    fun showSosAlertNotification(context: Context, alert: SosAlert) {
+        if (!hasNotificationPermission(context)) return
+        ensureSosChannel(context)
+
+        val alertId = alert.id.ifBlank { alert.driverId }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_SOS_ALERT_ID, alertId)
+            putExtra(EXTRA_SOS_LAT, alert.lat)
+            putExtra(EXTRA_SOS_LNG, alert.lng)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("sos_$alertId").hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val taxiLabel = if (alert.taxiNumber.isNotBlank()) " #${alert.taxiNumber}" else ""
+        val typeLabel = TaxiType.safeValueOf(alert.taxiType).labelAr
+        val whereText = alert.area.ifBlank { "${"%.5f".format(alert.lat)}, ${"%.5f".format(alert.lng)}" }
+        val noteText = if (alert.note.isNotBlank()) "\nالسبب: ${alert.note}" else ""
+        val title = "🚨 طوارئ SOS: زميلك ${alert.driverName}$taxiLabel في خطر!"
+        val body = "$typeLabel • $whereText$noteText"
+
+        val notification = NotificationCompat.Builder(context, SOS_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(whereText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\nاضغط فوراً لعرض موقعه الوامض على الخريطة بدقة."))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setColor(AndroidColor.parseColor("#DC2626"))
+            .setColorized(true)
+            .setVibrate(longArrayOf(0, 600, 200, 600, 200, 600))
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(("sos_$alertId").hashCode(), notification)
+        }
+    }
+
+    fun cancelSosNotification(context: Context, alertId: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(("sos_$alertId").hashCode())
         }
     }
 }

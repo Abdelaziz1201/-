@@ -15,6 +15,12 @@ import android.provider.Settings
 import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +70,7 @@ import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.data.SosAlert
 import com.example.i18n.tr
 import com.example.data.TaxiType
 import com.example.location.GeoPoint
@@ -97,6 +104,8 @@ fun NadorOsmMap(
     userLocation: GeoPoint? = null,
     trackedDriverLocation: GeoPoint? = null,
     trackedDriverLabel: String? = null,
+    sosAlerts: List<SosAlert> = emptyList(),
+    focusedSosAlertId: String? = null,
     fullBleed: Boolean = false,
     hideLegend: Boolean = false,
     hideGpsChip: Boolean = false,
@@ -260,6 +269,35 @@ fun NadorOsmMap(
                 }
             }
         }
+    }
+
+    // Auto-zoom straight to a colleague's SOS distress coordinates when tapped from banner/notification
+    LaunchedEffect(focusedSosAlertId, sosAlerts, mapViewRef) {
+        val targetId = focusedSosAlertId ?: return@LaunchedEffect
+        val map = mapViewRef ?: return@LaunchedEffect
+        val alert = sosAlerts.firstOrNull { it.id == targetId || it.driverId == targetId } ?: return@LaunchedEffect
+        followUser = false
+        map.post {
+            runCatching {
+                map.controller.animateTo(OsmGeoPoint(alert.lat, alert.lng), 17.0, 500L)
+            }
+        }
+    }
+
+    // Drive pulsing/flashing SOS rings ONLY when there is at least one active SOS alert
+    val sosPulsePhase = if (sosAlerts.isNotEmpty()) {
+        val infiniteTransition = rememberInfiniteTransition(label = "sos_pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "sos_pulse_phase"
+        ).value
+    } else {
+        0f
     }
 
     suspend fun locateAndCenter() {
@@ -575,6 +613,51 @@ fun NadorOsmMap(
                         }
                     }
 
+                    // 8) Flashing Emergency SOS Distress Markers (class-isolated drivers only)
+                    if (sosAlerts.isNotEmpty()) {
+                        val pulseAlpha1 = ((1f - sosPulsePhase) * 165).toInt().coerceIn(0, 200)
+                        val pulseAlpha2 = ((1f - ((sosPulsePhase + 0.5f) % 1f)) * 165).toInt().coerceIn(0, 200)
+                        val radius1 = 45.0 + sosPulsePhase * 220.0
+                        val radius2 = 45.0 + ((sosPulsePhase + 0.5f) % 1f) * 220.0
+                        val blinkAlt = sosPulsePhase < 0.5f
+
+                        sosAlerts.forEach { alert ->
+                            val center = OsmGeoPoint(alert.lat, alert.lng)
+                            val ring1 = Polygon(map).apply {
+                                points = Polygon.pointsAsCircle(center, radius1)
+                                fillPaint.color = AndroidColor.argb((pulseAlpha1 * 0.45f).toInt(), 220, 38, 38)
+                                outlinePaint.color = AndroidColor.argb(pulseAlpha1, 220, 38, 38)
+                                outlinePaint.strokeWidth = 5f
+                            }
+                            val ring2 = Polygon(map).apply {
+                                points = Polygon.pointsAsCircle(center, radius2)
+                                fillPaint.color = AndroidColor.argb((pulseAlpha2 * 0.35f).toInt(), 239, 68, 68)
+                                outlinePaint.color = AndroidColor.argb(pulseAlpha2, 239, 68, 68)
+                                outlinePaint.strokeWidth = 4f
+                            }
+                            map.overlays.add(ring1)
+                            map.overlays.add(ring2)
+
+                            val taxiSuffix = if (alert.taxiNumber.isNotBlank()) " #${alert.taxiNumber}" else ""
+                            val whereText = alert.area.ifBlank { "${"%.5f".format(alert.lat)}, ${"%.5f".format(alert.lng)}" }
+                            val sosMarker = Marker(map).apply {
+                                position = center
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                title = "SOS • ${alert.driverName}$taxiSuffix"
+                                snippet = buildString {
+                                    append(whereText)
+                                    if (alert.note.isNotBlank()) append(" • ${alert.note}")
+                                }
+                                icon = createSosBadgeDrawable(
+                                    context = context,
+                                    taxiNumber = alert.taxiNumber,
+                                    blinkAlt = blinkAlt
+                                )
+                            }
+                            map.overlays.add(sosMarker)
+                        }
+                    }
+
                     map.invalidate()
                 }
             )
@@ -822,5 +905,41 @@ private fun createTaxiBadgeDrawable(
     canvas.drawRoundRect(rect, radius, radius, ringPaint)
     val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(cleanLabel, rect.centerX(), baseline, textPaint)
+    return BitmapDrawable(context.resources, bmp)
+}
+
+private fun createSosBadgeDrawable(
+    context: Context,
+    taxiNumber: String,
+    blinkAlt: Boolean
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val label = if (taxiNumber.isNotBlank()) "🚨 SOS #$taxiNumber" else "🚨 SOS"
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (blinkAlt) AndroidColor.WHITE else AndroidColor.parseColor("#B91C1C")
+        textSize = 12f * density
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    val textW = textPaint.measureText(label)
+    val h = (32 * density).toInt().coerceAtLeast(32)
+    val w = (textW + 22 * density).toInt().coerceAtLeast((66 * density).toInt())
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val rect = RectF(2f * density, 2f * density, w - 2f * density, h - 2f * density)
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (blinkAlt) AndroidColor.parseColor("#DC2626") else AndroidColor.parseColor("#FEF2F2")
+        style = Paint.Style.FILL
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (blinkAlt) AndroidColor.WHITE else AndroidColor.parseColor("#DC2626")
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
+    }
+    val radius = h / 2f
+    canvas.drawRoundRect(rect, radius, radius, bgPaint)
+    canvas.drawRoundRect(rect, radius, radius, borderPaint)
+    val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(label, rect.centerX(), baseline, textPaint)
     return BitmapDrawable(context.resources, bmp)
 }

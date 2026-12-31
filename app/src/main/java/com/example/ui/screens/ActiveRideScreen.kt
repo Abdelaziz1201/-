@@ -62,10 +62,13 @@ import com.example.data.RideBid
 import com.example.data.RideContactInfo
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.data.SosAlert
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.localizedLabel
 import com.example.i18n.tr
 import com.example.location.GeoPoint
 import com.example.ui.components.EmergencySosDialog
@@ -93,6 +96,11 @@ fun ActiveRideScreen(
     onRequestRateRide: (RideRequest) -> Unit = {},
     onSendChatMessage: (RideRequest, String) -> Unit = { _, _ -> },
     userLocation: GeoPoint? = null,
+    sosAlerts: List<SosAlert> = emptyList(),
+    myActiveSosAlert: SosAlert? = null,
+    focusedSosAlertId: String? = null,
+    onTriggerSos: (rideId: String, area: String, note: String) -> Unit = { _, _, _ -> },
+    onResolveSos: () -> Unit = {},
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationMessage: (String) -> Unit = {},
     onUpdateRideStatus: (String, RideStatus) -> Unit,
@@ -100,6 +108,7 @@ fun ActiveRideScreen(
     onGoToRadar: () -> Unit
 ) {
     val context = LocalContext.current
+    val lang = LocalAppLanguage.current
     val role = UserRole.safeValueOf(profile?.role)
     val brand = TaxiNadorThemeExtras.brandColors
     var showChatSheet by remember { mutableStateOf(false) }
@@ -251,6 +260,8 @@ fun ActiveRideScreen(
                         userLocation = userLocation,
                         trackedDriverLocation = trackedDriverPoint,
                         trackedDriverLabel = trackedDriverLabel,
+                        sosAlerts = if (role == UserRole.DRIVER) sosAlerts else emptyList(),
+                        focusedSosAlertId = focusedSosAlertId,
                         onLocationDetected = onLocationDetected,
                         onLocationError = onLocationMessage,
                         modifier = Modifier
@@ -536,7 +547,11 @@ fun ActiveRideScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        tr("طوارئ SOS", "Urgence SOS", "SOS"),
+                                        text = if (myActiveSosAlert != null) {
+                                            tr("SOS نشط (إيقاف)", "SOS actif (stop)", "SOS active (stop)")
+                                        } else {
+                                            tr("طوارئ SOS", "Urgence SOS", "SOS")
+                                        },
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -675,12 +690,20 @@ fun ActiveRideScreen(
     }
 
     if (showSosDialog && activeRide != null) {
+        val taxiTypeLabel = TaxiType.safeValueOf(profile?.taxiType).localizedLabel(lang)
         EmergencySosDialog(
             driverName = profile?.displayName.orEmpty().ifBlank { "سائق" },
             taxiNumber = profile?.taxiNumber.orEmpty(),
+            taxiTypeLabel = taxiTypeLabel,
             pickupArea = activeRide.pickupArea,
             dropoffArea = activeRide.dropoffArea,
             currentLocation = userLocation,
+            isMySosActive = myActiveSosAlert != null,
+            isBusy = isBusy,
+            onTriggerSos = { note ->
+                onTriggerSos(activeRide.id, activeRide.pickupArea, note)
+            },
+            onResolveSos = onResolveSos,
             onDismiss = { showSosDialog = false }
         )
     }

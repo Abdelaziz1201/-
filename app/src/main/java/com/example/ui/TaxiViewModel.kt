@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.RideSoundEvent
+import com.example.audio.RideSoundManager
 import com.example.data.AdminBroadcast
 import com.example.data.AppReleaseConfig
 import com.example.data.BidStatus
@@ -31,6 +32,8 @@ import com.example.data.RideContactInfo
 import com.example.data.RideRating
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.data.SosAlert
+import com.example.data.SosStatus
 import com.example.data.TaxiRepository
 import com.example.data.TaxiType
 import com.example.data.UiState
@@ -131,9 +134,18 @@ class TaxiViewModel(
     private val alertedOpenRideIds = mutableSetOf<String>()
     private var sharedContactRideKey: String? = null
     private val expiredCancelRequestedIds = mutableSetOf<String>()
+    private var hasLoadedInitialSosAlerts = false
+    private val alertedSosAlertIds = mutableSetOf<String>()
+    private var lastSyncedSosLocation: GeoPoint? = null
+    private var lastSyncedSosLocationMs: Long = 0L
 
     private val _pendingRateRide = MutableStateFlow<RideRequest?>(null)
     val pendingRateRide: StateFlow<RideRequest?> = _pendingRateRide.asStateFlow()
+
+    private val _focusedSosAlertId = MutableStateFlow<String?>(null)
+    val focusedSosAlertId: StateFlow<String?> = _focusedSosAlertId.asStateFlow()
+
+    val isSosAlarmPlaying: StateFlow<Boolean> = RideSoundManager.isSosAlarmPlaying
 
     val userProfile: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
@@ -570,7 +582,107 @@ class TaxiViewModel(
                 }
             }
         }
+        // Background-alive emergency SOS siren + high-priority notification strictly for approved drivers of the SAME taxi class
+        viewModelScope.launch {
+            combine(
+                repository.observeUserProfile(currentUserId).catch { emit(null) },
+                repository.observeMyDriverApplication(currentUserId).catch { emit(null) }
+            ) { profile, app ->
+                val isDriver = profile != null && UserRole.safeValueOf(profile.role) == UserRole.DRIVER
+                val approved = isAdmin || (app != null && DriverApprovalStatus.safeValueOf(app.status) == DriverApprovalStatus.APPROVED)
+                if (!isDriver || !approved) {
+                    null
+                } else {
+                    app?.let { TaxiType.safeValueOf(it.taxiType) } ?: TaxiType.safeValueOf(profile.taxiType)
+                }
+            }.flatMapLatest { driverTaxiType ->
+                if (driverTaxiType == null) {
+                    flowOf<List<SosAlert>?>(null)
+                } else {
+                    repository.observeActiveSosAlerts(currentUserId, driverTaxiType)
+                        .catch { emit(emptyList()) }
+                }
+            }.collect { alerts ->
+                if (alerts == null) {
+                    hasLoadedInitialSosAlerts = false
+                    alertedSosAlertIds.clear()
+                    RideSoundManager.stopSosAlarm()
+                    return@collect
+                }
+                val colleagueAlerts = alerts.filter { it.driverId != currentUserId }
+                val activeIds = colleagueAlerts.map { it.id.ifBlank { it.driverId } }.toSet()
+
+                // Cancel notifications for resolved alerts
+                val resolvedIds = alertedSosAlertIds - activeIds
+                resolvedIds.forEach { id ->
+                    appContext?.let { ctx -> RideNotificationHelper.cancelSosNotification(ctx, id) }
+                }
+                alertedSosAlertIds.retainAll(activeIds)
+
+                if (colleagueAlerts.isEmpty()) {
+                    hasLoadedInitialSosAlerts = true
+                    RideSoundManager.stopSosAlarm()
+                    return@collect
+                }
+
+                // Sound alarm for any newly arrived colleague SOS (including alerts already active on first open!)
+                val shouldRingNow = colleagueAlerts.any { alert ->
+                    val id = alert.id.ifBlank { alert.driverId }
+                    if (alertedSosAlertIds.add(id)) {
+                        appContext?.let { ctx ->
+                            RideNotificationHelper.showSosAlertNotification(ctx, alert)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                hasLoadedInitialSosAlerts = true
+                if (shouldRingNow) {
+                    appContext?.let { ctx -> RideSoundManager.startSosAlarm(ctx) }
+                }
+            }
+        }
     }
+
+    // Live class-isolated SOS alerts stream (empty for passengers & unapproved drivers)
+    val activeSosAlerts: StateFlow<List<SosAlert>> =
+        combine(userProfile, myDriverApplication, isDriverApproved) { pState, appState, approved ->
+            val profile = (pState as? UiState.Success)?.data
+            val app = (appState as? UiState.Success)?.data
+            val isDriver = profile != null && UserRole.safeValueOf(profile.role) == UserRole.DRIVER
+            if (!isDriver || !approved) {
+                null
+            } else {
+                app?.let { TaxiType.safeValueOf(it.taxiType) } ?: TaxiType.safeValueOf(profile.taxiType)
+            }
+        }
+            .flatMapLatest { driverTaxiType ->
+                if (driverTaxiType == null) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeActiveSosAlerts(currentUserId, driverTaxiType)
+                        .catch { error ->
+                            val fs = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fs == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing SOS alerts", fs ?: error)
+                            emit(emptyList())
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val myActiveSosAlert: StateFlow<SosAlert?> =
+        activeSosAlerts
+            .map { alerts -> alerts.firstOrNull { it.driverId == currentUserId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    val colleagueSosAlerts: StateFlow<List<SosAlert>> =
+        activeSosAlerts
+            .map { alerts -> alerts.filter { it.driverId != currentUserId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     // Confirmed passenger phone for the active ride (readable strictly by passenger & assigned driver)
     val activeRideContact: StateFlow<RideContactInfo?> =
@@ -967,6 +1079,82 @@ class TaxiViewModel(
                 }
             }
         }
+
+        // 3) If driver's own SOS alert is ACTIVE, keep streaming exact live GPS coordinates to same-class colleagues
+        if (myActiveSosAlert.value != null) {
+            val prevSos = lastSyncedSosLocation
+            val movedForSos = prevSos == null || com.example.location.LocationHelper.distanceKm(
+                prevSos.latitude,
+                prevSos.longitude,
+                point.latitude,
+                point.longitude
+            ) >= 0.008
+            if (prevSos == null || (now - lastSyncedSosLocationMs >= 4000L && movedForSos) || now - lastSyncedSosLocationMs >= 10000L) {
+                lastSyncedSosLocation = point
+                lastSyncedSosLocationMs = now
+                viewModelScope.launch {
+                    repository.updateSosLocation(point.latitude, point.longitude)
+                }
+            }
+        }
+    }
+
+    fun triggerDriverSos(rideId: String = "", area: String = "", note: String = "") {
+        val profile = (userProfile.value as? UiState.Success)?.data ?: return
+        if (UserRole.safeValueOf(profile.role) != UserRole.DRIVER) {
+            emitMessage("زر الطوارئ مخصص للسائقين فقط")
+            return
+        }
+        val taxiType = lockedDriverTaxiType.value ?: TaxiType.safeValueOf(profile.taxiType)
+        val point = _userLocation.value ?: com.example.location.LocationHelper.NADOR_CENTER
+        val cleanArea = area.trim().ifBlank { profile.preferredZone.ifBlank { "الناظور" } }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.sendSosAlert(
+                profile = profile,
+                taxiType = taxiType,
+                lat = point.latitude,
+                lng = point.longitude,
+                area = cleanArea,
+                rideId = rideId,
+                note = note
+            ).onSuccess {
+                lastSyncedSosLocation = point
+                lastSyncedSosLocationMs = System.currentTimeMillis()
+                emitMessage("تم إرسال نداء الطوارئ مع موقعك المباشر لجميع سائقي ${taxiType.labelAr}!")
+            }.onFailure {
+                emitMessage(friendlyFirestoreErrorMessage(it))
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun resolveMySos() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.resolveSosAlert()
+                .onSuccess {
+                    lastSyncedSosLocation = null
+                    emitMessage("تم إيقاف نداء الطوارئ — حمداً لله على سلامتك!")
+                }
+                .onFailure {
+                    emitMessage(friendlyFirestoreErrorMessage(it))
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun silenceSosAlarm() {
+        RideSoundManager.stopSosAlarm()
+    }
+
+    fun focusSosAlertOnMap(alertId: String) {
+        _focusedSosAlertId.value = alertId
+        _selectedTab.value = TaxiTab.RADAR
+    }
+
+    fun clearFocusedSosAlert() {
+        _focusedSosAlertId.value = null
     }
 
     fun showMessage(message: String) {

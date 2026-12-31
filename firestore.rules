@@ -292,6 +292,22 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidSosAlert(data) {
+      return data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 128 &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 60 &&
+             data.taxiType in ['PETIT', 'GRAND'] &&
+             isOptionalString(data, 'taxiNumber', 20) &&
+             isOptionalString(data, 'vehicleModel', 50) &&
+             isOptionalString(data, 'area', 100) &&
+             isOptionalString(data, 'note', 160) &&
+             isOptionalString(data, 'rideId', 128) &&
+             data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+             data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+             data.status in ['ACTIVE', 'RESOLVED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // ─── /users/{userId} ─────────────────────────────────────────────────────
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -772,6 +788,47 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(itemId) && (
         existing().reporterId == request.auth.uid || isAdmin()
       );
+    }
+
+    // ─── /sosAlerts/{driverId} ───────────────────────────────────────────────
+    // Emergency distress alerts strictly restricted to APPROVED drivers of the SAME taxi class.
+    match /sosAlerts/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId) && (
+        isOwner(driverId) ||
+        (resource.data.status == 'ACTIVE' &&
+         isApprovedDriverForTaxiType(request.auth.uid, resource.data.taxiType))
+      );
+
+      allow list: if isSignedIn() &&
+                     resource.data.status == 'ACTIVE' &&
+                     isApprovedDriverForTaxiType(request.auth.uid, resource.data.taxiType);
+
+      allow create: if isOwner(driverId) &&
+                       isValidId(driverId) &&
+                       incoming().driverId == request.auth.uid &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll([
+                         'driverId', 'driverName', 'taxiType', 'lat', 'lng', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'driverId', 'driverName', 'taxiType', 'taxiNumber', 'vehicleModel',
+                         'area', 'note', 'rideId', 'lat', 'lng', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSosAlert(incoming()) &&
+                       isApprovedDriverForTaxiType(request.auth.uid, incoming().taxiType);
+
+      allow update: if isOwner(driverId) &&
+                       isValidId(driverId) &&
+                       incoming().driverId == existing().driverId &&
+                       incoming().taxiType == existing().taxiType &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'driverName', 'taxiNumber', 'vehicleModel', 'area', 'note', 'rideId', 'lat', 'lng', 'status', 'updatedAt'
+                       ]) &&
+                       isValidSosAlert(incoming()) &&
+                       isApprovedDriverForTaxiType(request.auth.uid, existing().taxiType);
+
+      allow delete: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
     }
   }
 }

@@ -445,3 +445,34 @@ data class RideContactInfo(
     val passengerPhone: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+const val SOS_ALERT_TTL_MS: Long = 60 * 60 * 1000L // 60 minutes maximum active SOS visibility
+
+enum class SosStatus(val labelAr: String) {
+    ACTIVE("نشط — يحتاج مساعدة"),
+    RESOLVED("تم الحل — السائق بأمان");
+
+    companion object {
+        fun safeValueOf(raw: String?): SosStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SosAlert(
+    @DocumentId val id: String = "",
+    val driverId: String = "",
+    val driverName: String = "",
+    val taxiType: String = TaxiType.PETIT.name,
+    val taxiNumber: String = "",
+    val vehicleModel: String = "",
+    val area: String = "",
+    val note: String = "",
+    val rideId: String = "",
+    val lat: Double = 35.1681,
+    val lng: Double = -2.9335,
+    val status: String = SosStatus.ACTIVE.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

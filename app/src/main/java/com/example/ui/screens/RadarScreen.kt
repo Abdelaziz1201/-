@@ -73,6 +73,7 @@ import com.example.data.PresetTaxiRoute
 import com.example.data.RideBid
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.data.SosAlert
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -120,6 +121,8 @@ fun RadarScreen(
     currentUserId: String,
     userLocation: GeoPoint?,
     lockedDriverTaxiType: TaxiType? = null,
+    sosAlerts: List<SosAlert> = emptyList(),
+    focusedSosAlertId: String? = null,
     driverRatingStats: Map<String, Pair<Double, Int>> = emptyMap(),
     onAutoCancelExpiredRide: (RideRequest) -> Unit = {},
     onOpenLostFound: () -> Unit = {},
@@ -329,6 +332,8 @@ fun RadarScreen(
                 userLocation = userLocation,
                 trackedDriverLocation = trackedDriverPoint,
                 trackedDriverLabel = trackedDriverLabel,
+                sosAlerts = if (role == UserRole.DRIVER) sosAlerts else emptyList(),
+                focusedSosAlertId = focusedSosAlertId,
                 fullBleed = true,
                 hideLegend = true,
                 hideGpsChip = role == UserRole.DRIVER,

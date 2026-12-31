@@ -1608,6 +1608,123 @@ class TaxiRepository(
         }
     }
 
+    // ─── Driver-Only, Class-Isolated Emergency SOS (/sosAlerts/{driverId}) ───
+
+    fun observeActiveSosAlerts(
+        userId: String,
+        taxiType: TaxiType
+    ): Flow<List<SosAlert>> =
+        db.collection("sosAlerts")
+            .whereEqualTo("status", SosStatus.ACTIVE.name)
+            .whereEqualTo("taxiType", taxiType.name)
+            .snapshots()
+            .map { snapshot ->
+                val now = System.currentTimeMillis()
+                snapshot.toObjects(SosAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { alert ->
+                        val created = alert.createdAt?.toDate()?.time ?: now
+                        (now - created) < SOS_ALERT_TTL_MS
+                    }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(
+                    userId,
+                    error,
+                    OperationType.LIST,
+                    "sosAlerts?status=ACTIVE&taxiType=${taxiType.name}"
+                )
+                throw error
+            }
+
+    suspend fun sendSosAlert(
+        profile: UserProfile,
+        taxiType: TaxiType,
+        lat: Double,
+        lng: Double,
+        area: String,
+        rideId: String,
+        note: String
+    ): Result<Unit> {
+        var docPath = "sosAlerts/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("sosAlerts").document(uid)
+            docPath = ref.path
+            val safeLat = lat.coerceIn(-90.0, 90.0)
+            val safeLng = lng.coerceIn(-180.0, 180.0)
+            val payload = mutableMapOf<String, Any>(
+                "driverId" to uid,
+                "driverName" to profile.displayName.trim().ifBlank { "سائق طاكسي" }.take(60),
+                "taxiType" to taxiType.name,
+                "lat" to safeLat,
+                "lng" to safeLng,
+                "status" to SosStatus.ACTIVE.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (profile.taxiNumber.isNotBlank()) payload["taxiNumber"] = profile.taxiNumber.trim().take(20)
+            if (profile.vehicleModel.isNotBlank()) payload["vehicleModel"] = profile.vehicleModel.trim().take(50)
+            if (area.isNotBlank()) payload["area"] = area.trim().take(100)
+            if (rideId.isNotBlank()) payload["rideId"] = rideId.trim().take(128)
+            if (note.isNotBlank()) payload["note"] = note.trim().take(160)
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSosLocation(
+        lat: Double,
+        lng: Double,
+        area: String? = null
+    ): Result<Unit> {
+        var docPath = "sosAlerts/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("sosAlerts").document(uid)
+            docPath = ref.path
+            val updates = mutableMapOf<String, Any>(
+                "lat" to lat.coerceIn(-90.0, 90.0),
+                "lng" to lng.coerceIn(-180.0, 180.0),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!area.isNullOrBlank()) updates["area"] = area.trim().take(100)
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveSosAlert(): Result<Unit> {
+        var docPath = "sosAlerts/unknown"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("sosAlerts").document(uid)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "status" to SosStatus.RESOLVED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun logStreamErrorIfActive(
         expectedUid: String,
         error: Throwable,

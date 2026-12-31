@@ -8,6 +8,7 @@ import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
 import com.example.data.RideRequest
 import com.example.data.RideStatus
+import com.example.data.SosAlert
 import com.example.location.GeoPoint
 import com.google.android.gms.maps.model.LatLng
 
@@ -51,6 +52,8 @@ fun NadorGoogleMap(
     userLocation: GeoPoint? = null,
     trackedDriverLocation: GeoPoint? = null,
     trackedDriverLabel: String? = null,
+    sosAlerts: List<SosAlert> = emptyList(),
+    focusedSosAlertId: String? = null,
     fullBleed: Boolean = false,
     hideLegend: Boolean = false,
     hideGpsChip: Boolean = false,
@@ -70,6 +73,8 @@ fun NadorGoogleMap(
         userLocation = userLocation,
         trackedDriverLocation = trackedDriverLocation,
         trackedDriverLabel = trackedDriverLabel,
+        sosAlerts = sosAlerts,
+        focusedSosAlertId = focusedSosAlertId,
         fullBleed = fullBleed,
         hideLegend = hideLegend,
         hideGpsChip = hideGpsChip,

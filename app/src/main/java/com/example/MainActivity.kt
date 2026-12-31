@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,6 +84,7 @@ import com.example.ui.components.AdminBroadcastDialog
 import com.example.ui.components.AppReleaseUpdateDialog
 import com.example.ui.components.AppUpdatePrefs
 import com.example.ui.components.RideRatingDialog
+import com.example.ui.components.SosAlertBanner
 import com.example.ui.components.appliesToRole
 import com.example.ui.components.isNewerReleaseAvailable
 import com.example.ui.components.openSafeHttpsUrl
@@ -110,11 +113,14 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private val pendingSosAlertId = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLanguageManager.ensureLoaded(this)
         AppThemeManager.ensureLoaded(this)
         RideNotificationHelper.ensureChannel(this)
+        extractSosIntentExtra(intent)
         enableEdgeToEdge()
         setContent {
             val currentLang by AppLanguageManager.language.collectAsStateWithLifecycle()
@@ -125,20 +131,41 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             val layoutDirection = if (currentLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            val sosAlertFromIntent by pendingSosAlertId
             CompositionLocalProvider(
                 LocalAppLanguage provides currentLang,
                 LocalLayoutDirection provides layoutDirection
             ) {
                 TaxiNadorTheme(darkTheme = darkTheme) {
-                    TaxiNadorAppRoot()
+                    TaxiNadorAppRoot(
+                        pendingSosAlertId = sosAlertFromIntent,
+                        onConsumedSosAlertId = { pendingSosAlertId.value = null }
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSosIntentExtra(intent)
+    }
+
+    private fun extractSosIntentExtra(intent: Intent?) {
+        val alertId = intent?.getStringExtra(RideNotificationHelper.EXTRA_SOS_ALERT_ID)
+        if (!alertId.isNullOrBlank()) {
+            pendingSosAlertId.value = alertId
+            intent.removeExtra(RideNotificationHelper.EXTRA_SOS_ALERT_ID)
         }
     }
 }
 
 @Composable
-private fun TaxiNadorAppRoot() {
+private fun TaxiNadorAppRoot(
+    pendingSosAlertId: String? = null,
+    onConsumedSosAlertId: () -> Unit = {}
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -158,7 +185,9 @@ private fun TaxiNadorAppRoot() {
                 currentUserId = user.uid,
                 displayName = user.displayName.orEmpty(),
                 email = user.email.orEmpty(),
-                isEmailVerified = user.isEmailVerified
+                isEmailVerified = user.isEmailVerified,
+                pendingSosAlertId = pendingSosAlertId,
+                onConsumedSosAlertId = onConsumedSosAlertId
             )
         }
     }
@@ -169,7 +198,9 @@ private fun AuthenticatedTaxiApp(
     currentUserId: String,
     displayName: String,
     email: String,
-    isEmailVerified: Boolean
+    isEmailVerified: Boolean,
+    pendingSosAlertId: String? = null,
+    onConsumedSosAlertId: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -233,7 +264,20 @@ private fun AuthenticatedTaxiApp(
     val pendingRateRide by viewModel.pendingRateRide.collectAsStateWithLifecycle()
     val lockedDriverTaxiType by viewModel.lockedDriverTaxiType.collectAsStateWithLifecycle()
     val isDriverTaxiTypeLocked by viewModel.isDriverTaxiTypeLocked.collectAsStateWithLifecycle()
+    val activeSosAlerts by viewModel.activeSosAlerts.collectAsStateWithLifecycle()
+    val myActiveSosAlert by viewModel.myActiveSosAlert.collectAsStateWithLifecycle()
+    val colleagueSosAlerts by viewModel.colleagueSosAlerts.collectAsStateWithLifecycle()
+    val focusedSosAlertId by viewModel.focusedSosAlertId.collectAsStateWithLifecycle()
+    val isSosAlarmPlaying by viewModel.isSosAlarmPlaying.collectAsStateWithLifecycle()
     val themeMode by AppThemeManager.themeMode.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingSosAlertId) {
+        if (!pendingSosAlertId.isNullOrBlank()) {
+            viewModel.focusSosAlertOnMap(pendingSosAlertId)
+            viewModel.selectTab(TaxiTab.RADAR)
+            onConsumedSosAlertId()
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -464,11 +508,27 @@ private fun AuthenticatedTaxiApp(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp)
                     ) {
+                        if (activeRole == UserRole.DRIVER && isDriverApproved) {
+                            SosAlertBanner(
+                                myActiveSosAlert = myActiveSosAlert,
+                                colleagueSosAlerts = colleagueSosAlerts,
+                                isAlarmPlaying = isSosAlarmPlaying,
+                                userLocation = userLocation,
+                                onFocusAlertOnMap = { alert ->
+                                    val alertId = alert.id.ifBlank { alert.driverId }
+                                    viewModel.focusSosAlertOnMap(alertId)
+                                    viewModel.selectTab(TaxiTab.RADAR)
+                                },
+                                onResolveMySos = viewModel::resolveMySos,
+                                onSilenceAlarm = viewModel::silenceSosAlarm
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
                         when (selectedTab) {
                             TaxiTab.RADAR -> if (needsDriverVerification) {
                                 DriverVerificationScreen(
@@ -495,6 +555,8 @@ private fun AuthenticatedTaxiApp(
                                     currentUserId = currentUserId,
                                     userLocation = userLocation,
                                     lockedDriverTaxiType = lockedDriverTaxiType,
+                                    sosAlerts = activeSosAlerts,
+                                    focusedSosAlertId = focusedSosAlertId,
                                     driverRatingStats = driverRatingStats,
                                     onAutoCancelExpiredRide = viewModel::autoCancelExpiredRide,
                                     onOpenLostFound = { viewModel.selectTab(TaxiTab.LOST_FOUND) },
@@ -547,6 +609,11 @@ private fun AuthenticatedTaxiApp(
                                     onRequestRateRide = viewModel::requestRateRide,
                                     onSendChatMessage = viewModel::sendChatMessage,
                                     userLocation = userLocation,
+                                    sosAlerts = activeSosAlerts,
+                                    myActiveSosAlert = myActiveSosAlert,
+                                    focusedSosAlertId = focusedSosAlertId,
+                                    onTriggerSos = viewModel::triggerDriverSos,
+                                    onResolveSos = viewModel::resolveMySos,
                                     onLocationDetected = viewModel::updateUserLocation,
                                     onLocationMessage = viewModel::showMessage,
                                     onUpdateRideStatus = viewModel::updateRideStatus,
@@ -641,6 +708,7 @@ private fun AuthenticatedTaxiApp(
                                     signOut(credentialManager, scope)
                                 }
                             )
+                        }
                         }
                     }
                 }

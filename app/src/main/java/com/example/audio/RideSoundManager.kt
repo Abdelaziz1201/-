@@ -140,6 +140,14 @@ object RideSoundManager {
 
     private val playbackCounter = AtomicInteger(0)
 
+    private val _isSosAlarmPlaying = MutableStateFlow(false)
+    val isSosAlarmPlaying: StateFlow<Boolean> = _isSosAlarmPlaying.asStateFlow()
+
+    @Volatile
+    private var sosAudioTrack: AudioTrack? = null
+
+    private val sosAlarmCounter = AtomicInteger(0)
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -549,6 +557,105 @@ object RideSoundManager {
             tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 220)
             Thread.sleep(280L)
             tg.release()
+        }
+    }
+
+    /**
+     * Plays a loud, unmistakable two-tone emergency SOS siren on the ALARM audio channel
+     * so colleagues hear it immediately even if the app is in the background or normal
+     * notification chimes are muted. Automatically stops after [maxDurationMs].
+     */
+    fun startSosAlarm(context: Context, maxDurationMs: Long = 22_000L) {
+        val token = sosAlarmCounter.incrementAndGet()
+        _isSosAlarmPlaying.value = true
+        Thread {
+            try {
+                stopSosAudioTrackOnly()
+                if (sosAlarmCounter.get() != token) return@Thread
+
+                // Build a 1.6-second repeating hi-lo emergency siren buffer (660 Hz <-> 990 Hz)
+                val loopMs = 1600
+                val totalSamples = (SAMPLE_RATE * loopMs) / 1000
+                val pcm = ShortArray(totalSamples)
+                var phase = 0.0
+                for (i in 0 until totalSamples) {
+                    val ms = (i * 1000L) / SAMPLE_RATE
+                    val freq = if ((ms % 800L) < 400L) 990.0 else 660.0
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    // Sharp siren harmonic for strong audibility on phone speakers
+                    val wave = 0.72 * sin(phase) + 0.22 * sin(phase * 2.0) + 0.06 * sin(phase * 3.0)
+                    pcm[i] = (wave.coerceIn(-1.0, 1.0) * 0.94 * Short.MAX_VALUE).toInt().toShort()
+                }
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                sosAudioTrack = track
+                track.write(pcm, 0, pcm.size)
+                track.setLoopPoints(0, pcm.size, -1)
+                track.play()
+
+                val deadline = System.currentTimeMillis() + maxDurationMs
+                while (System.currentTimeMillis() < deadline && sosAlarmCounter.get() == token) {
+                    Thread.sleep(100L)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "SOS AudioTrack failed, falling back to alarm ringtone", t)
+                runCatching {
+                    val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri)
+                    ringtone?.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    ringtone?.play()
+                    val deadline = System.currentTimeMillis() + maxDurationMs.coerceAtMost(12_000L)
+                    while (System.currentTimeMillis() < deadline && sosAlarmCounter.get() == token) {
+                        Thread.sleep(150L)
+                    }
+                    ringtone?.stop()
+                }
+            } finally {
+                if (sosAlarmCounter.get() == token) {
+                    stopSosAudioTrackOnly()
+                    _isSosAlarmPlaying.value = false
+                }
+            }
+        }.start()
+    }
+
+    fun stopSosAlarm() {
+        sosAlarmCounter.incrementAndGet()
+        stopSosAudioTrackOnly()
+        _isSosAlarmPlaying.value = false
+    }
+
+    private fun stopSosAudioTrackOnly() {
+        val old = sosAudioTrack
+        sosAudioTrack = null
+        if (old != null) {
+            runCatching {
+                if (old.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    old.stop()
+                }
+                old.release()
+            }
         }
     }
 

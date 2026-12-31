@@ -972,3 +972,132 @@ test("Strict Petit/Grand ride isolation for bids, instant accept, and onlineDriv
     })
   );
 });
+
+test("SOS alerts are strictly driver-only and isolated by taxi class", async () => {
+  const petit1Uid = "sos_petit_1";
+  const petit2Uid = "sos_petit_2";
+  const grandUid = "sos_grand_1";
+  const passengerUid = "sos_passenger_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const now = new Date(Date.now() - 5000);
+    await db.collection("driverApplications").doc(petit1Uid).set({
+      driverId: petit1Uid, displayName: "سائق صغير 1", taxiType: "PETIT", status: "APPROVED", updatedAt: now,
+    });
+    await db.collection("driverApplications").doc(petit2Uid).set({
+      driverId: petit2Uid, displayName: "سائق صغير 2", taxiType: "PETIT", status: "APPROVED", updatedAt: now,
+    });
+    await db.collection("driverApplications").doc(grandUid).set({
+      driverId: grandUid, displayName: "سائق كبير 1", taxiType: "GRAND", status: "APPROVED", updatedAt: now,
+    });
+  });
+
+  const petit1Db = testEnv.authenticatedContext(petit1Uid).firestore();
+  const petit2Db = testEnv.authenticatedContext(petit2Uid).firestore();
+  const grandDb = testEnv.authenticatedContext(grandUid).firestore();
+  const passengerDb = testEnv.authenticatedContext(passengerUid).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Passenger cannot trigger SOS
+  await assertFails(
+    passengerDb.collection("sosAlerts").doc(passengerUid).set({
+      driverId: passengerUid,
+      driverName: "راكب",
+      taxiType: "PETIT",
+      taxiNumber: "1",
+      area: "الناظور",
+      lat: 35.1681,
+      lng: -2.9335,
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Petit driver cannot spoof GRAND SOS class
+  await assertFails(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).set({
+      driverId: petit1Uid,
+      driverName: "سائق صغير 1",
+      taxiType: "GRAND",
+      taxiNumber: "101",
+      area: "الكورنيش",
+      lat: 35.1712,
+      lng: -2.9325,
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Approved Petit driver can create own PETIT SOS alert
+  await assertSucceeds(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).set({
+      driverId: petit1Uid,
+      driverName: "سائق صغير 1",
+      taxiType: "PETIT",
+      taxiNumber: "101",
+      area: "الكورنيش",
+      note: "خطر / اعتداء",
+      lat: 35.1712,
+      lng: -2.9325,
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Another approved PETIT driver can read & list active PETIT SOS alerts
+  await assertSucceeds(petit2Db.collection("sosAlerts").doc(petit1Uid).get());
+  await assertSucceeds(
+    petit2Db.collection("sosAlerts")
+      .where("taxiType", "==", "PETIT")
+      .where("status", "==", "ACTIVE")
+      .get()
+  );
+
+  // GRAND driver and PASSENGER are strictly denied from reading/listing PETIT SOS alerts
+  await assertFails(grandDb.collection("sosAlerts").doc(petit1Uid).get());
+  await assertFails(
+    grandDb.collection("sosAlerts")
+      .where("taxiType", "==", "PETIT")
+      .where("status", "==", "ACTIVE")
+      .get()
+  );
+  await assertFails(passengerDb.collection("sosAlerts").doc(petit1Uid).get());
+  await assertFails(
+    passengerDb.collection("sosAlerts")
+      .where("taxiType", "==", "PETIT")
+      .where("status", "==", "ACTIVE")
+      .get()
+  );
+
+  // Owner cannot change taxiType once created
+  await assertFails(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      taxiType: "GRAND",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Owner can update live GPS location and resolve SOS
+  await assertSucceeds(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      lat: 35.1725,
+      lng: -2.9340,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    petit1Db.collection("sosAlerts").doc(petit1Uid).update({
+      status: "RESOLVED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Once resolved, another driver can no longer list it as active (get denied for non-owner)
+  await assertFails(petit2Db.collection("sosAlerts").doc(petit1Uid).get());
+  await assertSucceeds(petit1Db.collection("sosAlerts").doc(petit1Uid).get());
+});
+
