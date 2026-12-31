@@ -129,6 +129,7 @@ fun AuthScreen(
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var phoneCooldown by remember { mutableIntStateOf(0) }
+    var phoneOtpTimeoutJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(phoneCooldown) {
         if (phoneCooldown > 0) {
@@ -260,6 +261,9 @@ fun AuthScreen(
                         icon = Icons.Rounded.AccountCircle,
                         selected = selectedTab == AuthMethodTab.GOOGLE,
                         onClick = {
+                            phoneOtpTimeoutJob?.cancel()
+                            phoneOtpTimeoutJob = null
+                            isLoading = false
                             selectedTab = AuthMethodTab.GOOGLE
                             errorMessage = null
                             infoMessage = null
@@ -272,6 +276,9 @@ fun AuthScreen(
                         icon = Icons.Rounded.Email,
                         selected = selectedTab == AuthMethodTab.EMAIL,
                         onClick = {
+                            phoneOtpTimeoutJob?.cancel()
+                            phoneOtpTimeoutJob = null
+                            isLoading = false
                             selectedTab = AuthMethodTab.EMAIL
                             errorMessage = null
                             infoMessage = null
@@ -692,12 +699,14 @@ fun AuthScreen(
                                         val e164 = MoroccanPhoneHelper.toE164(phoneInput)
                                         isLoading = true
                                         errorMessage = null
-                                        infoMessage = null
-                                        sendPhoneOtp(
+                                        infoMessage = "جاري التحقق وإرسال رمز SMS إلى $e164..."
+                                        phoneOtpTimeoutJob?.cancel()
+                                        phoneOtpTimeoutJob = sendPhoneOtp(
                                             context = context,
                                             phoneE164 = e164,
                                             resendToken = resendToken,
                                             onCodeSent = { vId, token ->
+                                                phoneOtpTimeoutJob = null
                                                 isLoading = false
                                                 verificationId = vId
                                                 resendToken = token
@@ -705,11 +714,14 @@ fun AuthScreen(
                                                 infoMessage = "تم إرسال رمز التحقق عبر رسالة SMS إلى $e164"
                                             },
                                             onAutoVerified = {
+                                                phoneOtpTimeoutJob = null
                                                 isLoading = false
                                                 onAuthSuccess()
                                             },
                                             onError = { msg ->
+                                                phoneOtpTimeoutJob = null
                                                 isLoading = false
+                                                infoMessage = null
                                                 errorMessage = msg
                                             },
                                             scope = scope
@@ -728,9 +740,15 @@ fun AuthScreen(
                                 ) {
                                     if (isLoading) {
                                         CircularProgressIndicator(
-                                            modifier = Modifier.size(22.dp),
+                                            modifier = Modifier.size(20.dp),
                                             strokeWidth = 2.5.dp,
-                                            color = brand.onLimeVolt
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = tr("جاري إرسال الرمز...", "Envoi en cours...", "Sending code..."),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     } else {
                                         Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -740,6 +758,23 @@ fun AuthScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.ExtraBold
                                         )
+                                    }
+                                }
+                                if (isLoading) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            phoneOtpTimeoutJob?.cancel()
+                                            phoneOtpTimeoutJob = null
+                                            isLoading = false
+                                            infoMessage = null
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("auth_cancel_otp_button")
+                                    ) {
+                                        Text(tr("إلغاء الانتظار", "Annuler", "Cancel"))
                                     }
                                 }
                             } else {

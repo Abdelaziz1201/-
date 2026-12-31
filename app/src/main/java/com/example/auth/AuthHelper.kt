@@ -82,8 +82,12 @@ fun translateFirebaseAuthError(error: Throwable): String {
         return when {
             code == "ERROR_OPERATION_NOT_ALLOWED" || msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ->
                 "هذه الطريقة غير مفعّلة حالياً في إعدادات Firebase Authentication. يجب تفعيلها من لوحة Firebase Console."
+            msg.contains("SMS_REGION", ignoreCase = true) || msg.contains("REGION", ignoreCase = true) || msg.contains("17093", ignoreCase = true) ->
+                "إرسال رسائل SMS غير مفعّل للمغرب (+212) في Firebase Console ← Authentication ← Settings ← SMS region policy."
             msg.contains("BILLING_NOT_ENABLED", ignoreCase = true) ->
                 "خدمة رسائل SMS عبر Firebase تتطلب تفعيل خطة Blaze في لوحة Firebase Console."
+            msg.contains("PLAY_INTEGRITY", ignoreCase = true) || msg.contains("SAFETYNET", ignoreCase = true) || msg.contains("reCAPTCHA", ignoreCase = true) || msg.contains("17499", ignoreCase = true) ->
+                "تعذر التحقق من أمان التطبيق (SHA-1 / SHA-256). يرجى إضافة بصمة SHA-256 للـ APK في Firebase Console أو تفعيل reCAPTCHA."
             code == "ERROR_USER_DISABLED" ->
                 "تم تعطيل هذا الحساب. يرجى التواصل مع إدارة التطبيق."
             code == "ERROR_MISSING_CLIENT_IDENTIFIER" || msg.contains("CAPTCHA", ignoreCase = true) || msg.contains("app identifier", ignoreCase = true) ->
@@ -284,13 +288,30 @@ fun sendPhoneOtp(
     onAutoVerified: () -> Unit,
     onError: (String) -> Unit,
     scope: CoroutineScope
-) {
-    val activity = context.findActivity() ?: run {
-        onError("تعذر بدء التحقق برقم الهاتف بدون نافذة النشاط.")
-        return
+): kotlinx.coroutines.Job? {
+    val activity = context.findActivity()
+    if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        onError("تعذر بدء التحقق برقم الهاتف بدون نافذة النشاط النشطة.")
+        return null
     }
+    val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+    val timeoutJob = scope.launch {
+        kotlinx.coroutines.delay(30_000L)
+        if (completed.compareAndSet(false, true)) {
+            Log.w("Auth", "Phone OTP timed out after 30s for $phoneE164")
+            onError(
+                "انتهت مهلة انتظار رمز SMS (30 ثانية). تحقق من:\n" +
+                    "• تفعيل Phone في Firebase Console ← Authentication\n" +
+                    "• تفعيل السماح للمغرب (+212) في SMS region policy\n" +
+                    "• إضافة بصمة SHA-1 و SHA-256 للـ APK وتفعيل خطة Blaze لإرسال SMS الحقيقي"
+            )
+        }
+    }
+
     val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
         override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+            if (!completed.compareAndSet(false, true)) return
+            timeoutJob.cancel()
             scope.launch {
                 try {
                     Firebase.auth.signInWithCredential(credential).await()
@@ -305,7 +326,9 @@ fun sendPhoneOtp(
         }
 
         override fun onVerificationFailed(e: FirebaseException) {
-            Log.e("Auth", "Phone verification failed", e)
+            if (!completed.compareAndSet(false, true)) return
+            timeoutJob.cancel()
+            Log.e("Auth", "Phone verification failed: ${e.message}", e)
             onError(translateFirebaseAuthError(e))
         }
 
@@ -313,19 +336,40 @@ fun sendPhoneOtp(
             verificationId: String,
             token: PhoneAuthProvider.ForceResendingToken
         ) {
+            if (!completed.compareAndSet(false, true)) return
+            timeoutJob.cancel()
+            Log.d("Auth", "Phone OTP code sent for $phoneE164")
             onCodeSent(verificationId, token)
+        }
+
+        override fun onCodeAutoRetrievalTimeOut(verificationId: String) {
+            if (completed.compareAndSet(false, true)) {
+                timeoutJob.cancel()
+                onError("انتهت مهلة الاسترداد التلقائي. يرجى إعادة المحاولة أو التحقق من إعدادات Phone في Firebase.")
+            }
         }
     }
 
-    val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
-        .setPhoneNumber(phoneE164)
-        .setTimeout(60L, TimeUnit.SECONDS)
-        .setActivity(activity)
-        .setCallbacks(callbacks)
-    if (resendToken != null) {
-        builder.setForceResendingToken(resendToken)
+    return try {
+        val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
+            .setPhoneNumber(phoneE164)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+        if (resendToken != null) {
+            builder.setForceResendingToken(resendToken)
+        }
+        Log.d("Auth", "Starting PhoneAuthProvider.verifyPhoneNumber for $phoneE164")
+        PhoneAuthProvider.verifyPhoneNumber(builder.build())
+        timeoutJob
+    } catch (e: Exception) {
+        if (completed.compareAndSet(false, true)) {
+            timeoutJob.cancel()
+            Log.e("Auth", "verifyPhoneNumber threw synchronously", e)
+            onError(translateFirebaseAuthError(e))
+        }
+        null
     }
-    PhoneAuthProvider.verifyPhoneNumber(builder.build())
 }
 
 suspend fun verifyPhoneOtp(
