@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -90,19 +92,20 @@ import com.example.ui.components.CreateRideBottomSheet
 import com.example.ui.components.CustomBidBottomSheet
 import com.example.ui.components.EmergencySosDialog
 import com.example.ui.components.FocusedRoutePoints
+import com.example.ui.components.NadorDailyInfoCard
 import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.OnlineTogglePill
 import com.example.ui.components.isRideExpired
 import com.example.ui.theme.TaxiNadorThemeExtras
 
-private data class RadarZoneOption(
+internal data class RadarZoneOption(
     val key: String,
     val labelAr: String,
     val labelFr: String,
     val labelEn: String
 )
 
-private val radarZoneOptions = listOf(
+internal val radarZoneOptions = listOf(
     RadarZoneOption("ALL", "الناظور (الكل)", "Nador (Tous)", "Nador (All)"),
     RadarZoneOption("CENTRE", "وسط المدينة", "Centre-ville", "City center"),
     RadarZoneOption("CORNICHE", "الكورنيش", "Corniche", "Corniche"),
@@ -190,6 +193,7 @@ fun RadarScreen(
 
     var bidTargetRide by remember { mutableStateOf<RideRequest?>(null) }
     var showCreateRideSheet by remember { mutableStateOf(false) }
+    var showDriverRequestsSheet by remember(role) { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
     var prefillPickup by remember { mutableStateOf<NadorLandmark?>(null) }
     var prefillDropoff by remember { mutableStateOf<NadorLandmark?>(null) }
@@ -319,13 +323,343 @@ fun RadarScreen(
         )
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
+    if (role == UserRole.DRIVER) {
+        val lockedPetitMsg = tr(
+            "حسابك مثبّت كسائق طاكسي صغير",
+            "Compte verrouillé en Petit Taxi",
+            "Locked to Petit Taxi"
+        )
+        val lockedGrandMsg = tr(
+            "حسابك مثبّت كسائق طاكسي كبير",
+            "Compte verrouillé en Grand Taxi",
+            "Locked to Grand Taxi"
+        )
+        val isMySosActive = myActiveSosAlert != null
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            // ── Full-bleed Map + Top Floating Bar + Daily Info Card ─────────────
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                NadorGoogleMap(
+                    rides = filteredRides,
+                    selectedRideId = selectedRideIdOnMap,
+                    onRidePinClick = { ride ->
+                        onSelectRideOnMap(ride.id)
+                        showDriverRequestsSheet = true
+                    },
+                    onlineDrivers = filteredDrivers,
+                    showDriversMode = false,
+                    focusedRoute = null,
+                    activeRideStatus = null,
+                    userLocation = userLocation,
+                    sosAlerts = sosAlerts,
+                    focusedSosAlertId = focusedSosAlertId,
+                    fullBleed = true,
+                    hideLegend = true,
+                    hideGpsChip = true,
+                    bottomOverlayPadding = 16.dp,
+                    onLocationDetected = onLocationDetected,
+                    onLocationError = onLocationMessage,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top floating row: Menu button (Start) + Lost&Found & Online toggle (End)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onOpenProfile,
+                        shape = CircleShape,
+                        color = Color(0xFF1F2429),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("radar_menu_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = tr("القائمة والإعدادات", "Menu et paramètres", "Menu & Settings"),
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onOpenLostFound,
+                            shape = CircleShape,
+                            color = Color(0xFF1F2429),
+                            shadowElevation = 5.dp,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("radar_lost_found_shortcut")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Inventory2,
+                                    contentDescription = tr("الضائعات", "Objets perdus", "Lost & Found"),
+                                    tint = Color(0xFFE11D48),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        OnlineTogglePill(isOnline = isOnline, onToggle = onToggleOnline)
+                    }
+                }
+
+                // Teal-to-Navy Daily Info Banner directly below top bar
+                NadorDailyInfoCard(
+                    userLocation = userLocation,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 64.dp, start = 8.dp, end = 8.dp)
+                )
+            }
+
+            // ── Bottom Dock: Offline/Live Requests Banner + [Taxi | SOS] Row ────
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 3.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("radar_bottom_selector_bar")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // Status Strip (Offline prompt or Online interactive live requests strip)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        if (!isOnline) {
+                            Surface(
+                                onClick = { showDriverRequestsSheet = true },
+                                color = brand.amberWarmContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, brand.amberWarm.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("driver_offline_banner")
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "أنت حالياً في وضع «غير متصل». فعّل الزر أعلى الخريطة لاستقبال طلبات الناظور.",
+                                        "Vous êtes hors ligne. Activez le bouton en haut pour recevoir les demandes.",
+                                        "You are currently offline. Toggle online above to receive Nador ride requests."
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = brand.amberWarm,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                onClick = { showDriverRequestsSheet = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = brand.emeraldOnline.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, brand.emeraldOnline.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("driver_requests_dock_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(brand.emeraldOnline)
+                                        )
+                                        Text(
+                                            text = if (pendingDriverBids.isNotEmpty()) {
+                                                tr(
+                                                    "الطلبات المفتوحة (${filteredRides.size}) • عروضي (${pendingDriverBids.size})",
+                                                    "Demandes (${filteredRides.size}) • Offres (${pendingDriverBids.size})",
+                                                    "Open requests (${filteredRides.size}) • Bids (${pendingDriverBids.size})"
+                                                )
+                                            } else {
+                                                tr(
+                                                    "متصل الآن • طلبات الناظور (${filteredRides.size})",
+                                                    "En ligne • Demandes Nador (${filteredRides.size})",
+                                                    "Online • Nador Requests (${filteredRides.size})"
+                                                )
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = brand.emeraldOnline,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = brand.emeraldOnline
+                                    ) {
+                                        Text(
+                                            text = tr("عرض الطلبات", "Voir", "View"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom 2-Button Action Row: [Taxi Category Card] + [طوارئ SOS]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isPetitDriver = effectiveDriverTaxiType == TaxiType.PETIT
+                        TaxiCategoryCard(
+                            label = if (isPetitDriver) {
+                                tr("طاكسي صغير", "Petit Taxi", "Petit Taxi")
+                            } else {
+                                tr("طاكسي كبير", "Grand Taxi", "Grand Taxi")
+                            },
+                            imageRes = if (isPetitDriver) {
+                                R.drawable.img_petit_taxi_side_1798732350291
+                            } else {
+                                R.drawable.img_grand_taxi_side_1798732355264
+                            },
+                            selected = true,
+                            onClick = {
+                                onLocationMessage(if (isPetitDriver) lockedPetitMsg else lockedGrandMsg)
+                            },
+                            testTag = if (isPetitDriver) "taxi_card_petit" else "taxi_card_grand",
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+
+                        Surface(
+                            onClick = { showSosDialog = true },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isMySosActive) Color(0xFF059669) else Color(0xFFF3A4AC),
+                            contentColor = Color.White,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 66.dp)
+                                .testTag("radar_driver_sos_button")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = tr("زر الطوارئ SOS", "Bouton d'urgence SOS", "Emergency SOS button"),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    text = if (isMySosActive) {
+                                        tr("SOS نشط • إيقاف", "SOS actif • Stop", "SOS Active • Stop")
+                                    } else {
+                                        tr("طوارئ SOS", "Urgence SOS", "SOS")
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showDriverRequestsSheet) {
+            DriverRequestsSheet(
+                driverName = firstName,
+                isOnline = isOnline,
+                effectiveDriverTaxiType = effectiveDriverTaxiType,
+                openRidesState = openRidesState,
+                filteredRides = filteredRides,
+                pendingDriverBids = pendingDriverBids,
+                myBidsByRideId = myBidsByRideId,
+                ridesById = ridesById,
+                filteredPresetRoutes = filteredPresetRoutes,
+                favoriteIds = favoriteIds,
+                selectedRideIdOnMap = selectedRideIdOnMap,
+                selectedSubTab = selectedSubTab,
+                onSelectSubTab = { selectedSubTab = it },
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                selectedZone = selectedZone,
+                zoneOptions = radarZoneOptions,
+                onSelectZone = { selectedZone = it },
+                currentUserId = currentUserId,
+                isBusy = isBusy,
+                onSelectRideOnMap = onSelectRideOnMap,
+                onAcceptRideAtOffer = onAcceptRideAtOffer,
+                onOpenBidSheet = { bidTargetRide = it },
+                onSubmitQuickBid = onSubmitBid,
+                onWithdrawBid = onWithdrawBid,
+                onSelectPresetRoute = { route -> openRideSheetFor(route) },
+                onToggleFavorite = { routeId -> FavoriteRoutesManager.toggleFavorite(context, routeId) },
+                onDismiss = { showDriverRequestsSheet = false }
+            )
+        }
+    } else {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         val overlap = 20.dp
-        val mapHeight = (maxHeight * 0.45f).coerceIn(260.dp, 390.dp)
+        val mapHeight = (maxHeight * 0.49f).coerceIn(310.dp, 430.dp)
 
         // ── Top Full-Bleed Live Interactive Map ──────────────────────────────
         Box(
@@ -408,6 +742,14 @@ fun RadarScreen(
                     OnlineTogglePill(isOnline = isOnline, onToggle = onToggleOnline)
                 }
             }
+
+            // Teal-to-Navy Daily Info Banner directly below Menu & GPS bar
+            NadorDailyInfoCard(
+                userLocation = userLocation,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp, start = 8.dp, end = 8.dp)
+            )
         }
 
         // ── Overlapping Bottom Sheet Surface ─────────────────────────────────
@@ -1292,6 +1634,7 @@ fun RadarScreen(
                 }
             }
             }
+        }
         }
     }
 

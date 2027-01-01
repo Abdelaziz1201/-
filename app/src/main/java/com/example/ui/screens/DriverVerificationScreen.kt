@@ -99,7 +99,11 @@ fun DriverVerificationScreen(
     var preferredZone by remember { mutableStateOf(NadorLocations.operatingZones.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
 
+    var cinFrontBase64 by remember { mutableStateOf<String?>(null) }
+    var cinBackBase64 by remember { mutableStateOf<String?>(null) }
+    var trustLicenseBase64 by remember { mutableStateOf<String?>(null) }
     var taxiPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var trustLicenseExpiry by remember { mutableStateOf("") }
 
     LaunchedEffect(profile, application, phoneFallback) {
         displayName = application?.displayName?.ifBlank { profile?.displayName.orEmpty() }
@@ -113,10 +117,15 @@ fun DriverVerificationScreen(
             ?: profile?.vehicleModel.orEmpty().ifBlank { "Dacia Logan" }
         preferredZone = application?.preferredZone?.ifBlank { profile?.preferredZone.orEmpty() }
             ?: profile?.preferredZone.orEmpty().ifBlank { NadorLocations.operatingZones.first() }
+        trustLicenseExpiry = application?.trustLicenseExpiry.orEmpty()
     }
 
+    val hasCinFront = !cinFrontBase64.isNullOrBlank() || (application?.hasCinFront == true)
+    val hasCinBack = !cinBackBase64.isNullOrBlank() || (application?.hasCinBack == true)
+    val hasTrustLicense = !trustLicenseBase64.isNullOrBlank() || (application?.hasTrustLicense == true)
     val hasAllTaxiPhoto = !taxiPhotoBase64.isNullOrBlank() || (application?.hasTaxiPhoto == true)
-    val canSubmit = !isBusy && taxiNumber.trim().isNotEmpty() && hasAllTaxiPhoto
+    val canSubmit = !isBusy && taxiNumber.trim().isNotEmpty() &&
+        hasCinFront && hasCinBack && hasTrustLicense && hasAllTaxiPhoto
 
     LazyColumn(
         modifier = Modifier
@@ -145,18 +154,18 @@ fun DriverVerificationScreen(
                 ) {
                     Text(
                         text = tr(
-                            "بيانات المأذونية وصورة سيارة الأجرة",
-                            "N° d'agrément et photo du taxi",
-                            "Permit number & taxi photo"
+                            "بيانات المأذونية ووثائق السائق المطلوبة",
+                            "Documents du chauffeur et n° d'agrément",
+                            "Driver documents & permit number"
                         ),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = tr(
-                            "لا يتم قبول السائقين تلقائياً. يرجى إدخال رقم المأذونية وإرفاق صورة واضحة لسيارة الأجرة تُظهر رقم المأذونية ليراجعها مسؤول التطبيق.",
-                            "L'activation n'est pas automatique. Saisissez le numéro d'agrément et ajoutez une photo claire du taxi montrant ce numéro.",
-                            "Drivers are not auto-approved. Enter your permit number and attach a clear photo of your taxi showing the permit number."
+                            "لا يتم قبول السائقين تلقائياً. يرجى إدخال رقم المأذونية وإرفاق البطاقة الوطنية (الأمام والخلف)، رخصة الثقة، وصورة واضحة لسيارة الأجرة ليراجعها مسؤول التطبيق.",
+                            "L'activation n'est pas automatique. Ajoutez le numéro d'agrément, la CIN (recto/verso), le permis de confiance et une photo claire du taxi.",
+                            "Drivers are not auto-approved. Enter your permit number and attach National ID (front & back), Trust License, and a clear photo of your taxi."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -306,6 +315,40 @@ fun DriverVerificationScreen(
                     }
 
                     DriverDocCaptureCard(
+                        docType = DriverDocType.CIN_FRONT,
+                        imageBase64 = cinFrontBase64,
+                        alreadyUploadedOnServer = application?.hasCinFront == true,
+                        onImageCaptured = { cinFrontBase64 = it },
+                        onError = onShowMessage
+                    )
+
+                    DriverDocCaptureCard(
+                        docType = DriverDocType.CIN_BACK,
+                        imageBase64 = cinBackBase64,
+                        alreadyUploadedOnServer = application?.hasCinBack == true,
+                        onImageCaptured = { cinBackBase64 = it },
+                        onError = onShowMessage
+                    )
+
+                    DriverDocCaptureCard(
+                        docType = DriverDocType.TRUST_LICENSE,
+                        imageBase64 = trustLicenseBase64,
+                        alreadyUploadedOnServer = application?.hasTrustLicense == true,
+                        onImageCaptured = { trustLicenseBase64 = it },
+                        onError = onShowMessage
+                    )
+
+                    OutlinedTextField(
+                        value = trustLicenseExpiry,
+                        onValueChange = { if (it.length <= 20) trustLicenseExpiry = it },
+                        label = { Text(tr("تاريخ انتهاء رخصة الثقة (اختياري)", "Expiration permis de confiance", "Trust license expiry (optional)")) },
+                        placeholder = { Text("مثال: 2028/12/31") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    DriverDocCaptureCard(
                         docType = DriverDocType.TAXI_PHOTO,
                         imageBase64 = taxiPhotoBase64,
                         alreadyUploadedOnServer = application?.hasTaxiPhoto == true,
@@ -316,9 +359,9 @@ fun DriverVerificationScreen(
                     if (!canSubmit && !isBusy) {
                         Text(
                             text = tr(
-                                "لإرسال الطلب: أدخل رقم المأذونية وأرفق صورة واضحة لسيارة الأجرة تُظهر رقم المأذونية.",
-                                "Pour envoyer : saisissez le numéro d'agrément et ajoutez la photo du taxi montrant ce numéro.",
-                                "To submit: enter your permit number and attach a clear photo of your taxi showing it."
+                                "لإرسال الطلب: أدخل رقم المأذونية وأرفق البطاقة الوطنية (الأمام والخلف)، رخصة الثقة، وصورة سيارة الأجرة.",
+                                "Pour envoyer : saisissez l'agrément et ajoutez la CIN (recto/verso), le permis de confiance et la photo du taxi.",
+                                "To submit: enter permit number and attach CIN (front & back), Trust License, and taxi photo."
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
@@ -334,12 +377,12 @@ fun DriverVerificationScreen(
                                 taxiNumber,
                                 vehicleModel,
                                 preferredZone,
-                                null,
-                                null,
-                                null,
+                                cinFrontBase64,
+                                cinBackBase64,
+                                trustLicenseBase64,
                                 taxiPhotoBase64,
-                                "",
-                                "",
+                                taxiNumber,
+                                trustLicenseExpiry,
                                 ""
                             )
                         },
@@ -423,9 +466,9 @@ private fun StatusHeaderBanner(
             icon = Icons.Rounded.UploadFile,
             title = tr("توثيق حساب السائق مطلوب", "Vérification chauffeur requise", "Driver verification required"),
             subtitle = tr(
-                "أدخل رقم المأذونية وأرفق صورة واضحة لسيارة الأجرة تُظهر رقم المأذونية لإرسال طلب الموافقة.",
-                "Saisissez le numéro d'agrément et ajoutez une photo du taxi montrant ce numéro pour validation.",
-                "Enter your permit number and upload a clear photo of your taxi showing it for approval."
+                "أدخل رقم المأذونية وأرفق البطاقة الوطنية (الأمام والخلف)، رخصة الثقة، وصورة سيارة الأجرة لإرسال طلب الموافقة.",
+                "Saisissez le numéro d'agrément et ajoutez la CIN (recto/verso), le permis de confiance et la photo du taxi pour validation.",
+                "Enter your permit number and attach National ID (front & back), Trust License, and taxi photo for approval."
             )
         )
     }

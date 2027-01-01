@@ -903,6 +903,14 @@ class TaxiViewModel(
                 _onboardingError.value = "يرجى إدخال رقم المأذونية"
                 return
             }
+            if (cinFrontBase64.isNullOrBlank() || cinBackBase64.isNullOrBlank()) {
+                _onboardingError.value = "يرجى إرفاق صورتي البطاقة الوطنية (الأمام والخلف)"
+                return
+            }
+            if (trustLicenseBase64.isNullOrBlank()) {
+                _onboardingError.value = "يرجى إرفاق صورة رخصة الثقة"
+                return
+            }
             if (taxiPhotoBase64.isNullOrBlank()) {
                 _onboardingError.value = "يرجى إرفاق صورة واضحة لسيارة الأجرة تبين رقم المأذونية"
                 return
@@ -937,7 +945,7 @@ class TaxiViewModel(
                     when {
                         role == UserRole.PASSENGER -> "مرحباً بك! يمكنك الآن رؤية السائقين وطلب رحلتك"
                         isAdmin -> "مرحباً بك في حساب الإدارة!"
-                        else -> "تم إرسال طلبك وصورة سيارة الأجرة بنجاح — بانتظار موافقة مسؤول التطبيق"
+                        else -> "تم إرسال طلبك ووثائقك بنجاح — بانتظار موافقة مسؤول التطبيق"
                     }
                 )
             }.onFailure {
@@ -974,6 +982,16 @@ class TaxiViewModel(
             emitMessage("يرجى إدخال رقم المأذونية")
             return
         }
+        if ((cinFrontBase64.isNullOrBlank() && existing?.hasCinFront != true) ||
+            (cinBackBase64.isNullOrBlank() && existing?.hasCinBack != true)
+        ) {
+            emitMessage("يرجى إرفاق صورتي البطاقة الوطنية (الأمام والخلف)")
+            return
+        }
+        if (trustLicenseBase64.isNullOrBlank() && existing?.hasTrustLicense != true) {
+            emitMessage("يرجى إرفاق صورة رخصة الثقة")
+            return
+        }
         if (taxiPhotoBase64.isNullOrBlank() && existing?.hasTaxiPhoto != true) {
             emitMessage("يرجى إرفاق صورة واضحة لسيارة الأجرة تبين رقم المأذونية")
             return
@@ -999,7 +1017,7 @@ class TaxiViewModel(
                 trustLicenseExpiry = trustLicenseExpiry,
                 insuranceExpiry = insuranceExpiry
             ).onSuccess {
-                emitMessage("تم إرسال بياناتك وصورة سيارة الأجرة بنجاح! طلبك الآن قيد مراجعة الإدارة")
+                emitMessage("تم إرسال بياناتك ووثائقك بنجاح! طلبك الآن قيد مراجعة الإدارة")
             }.onFailure {
                 emitMessage(friendlyFirestoreErrorMessage(it))
             }

@@ -1369,9 +1369,6 @@ private fun AdminReviewBottomSheet(
                 orderedDocTypes.forEach { docType ->
                     val base64 = docs?.get(docType)
                     val bitmap = remember(base64) { DriverDocImageHelper.decodeBase64ToImageBitmap(base64) }
-                    if (docType != DriverDocType.TAXI_PHOTO && bitmap == null) {
-                        return@forEach
-                    }
                     val docLabel = tr(docType.labelAr, docType.labelFr, docType.labelEn)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -1430,7 +1427,7 @@ private fun AdminReviewBottomSheet(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "لم تُرفق صورة سيارة الأجرة.",
+                                    text = tr("لم تُرفق: $docLabel", "Manquant : $docLabel", "Missing: $docLabel"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(12.dp)

@@ -102,13 +102,20 @@ fun OnboardingScreen(
     var preferredZone by remember { mutableStateOf(NadorLocations.operatingZones.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
 
+    var cinFrontBase64 by remember { mutableStateOf<String?>(null) }
+    var cinBackBase64 by remember { mutableStateOf<String?>(null) }
+    var trustLicenseBase64 by remember { mutableStateOf<String?>(null) }
     var taxiPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var trustLicenseExpiry by remember { mutableStateOf("") }
     var localDocError by remember { mutableStateOf<String?>(null) }
 
     val driverDocsComplete = role != UserRole.DRIVER || (
         selectedTaxiType != null && (
             isAdminAccount || (
                 taxiNumber.trim().isNotEmpty() &&
+                    !cinFrontBase64.isNullOrBlank() &&
+                    !cinBackBase64.isNullOrBlank() &&
+                    !trustLicenseBase64.isNullOrBlank() &&
                     !taxiPhotoBase64.isNullOrBlank()
                 )
             )
@@ -398,9 +405,9 @@ fun OnboardingScreen(
                             if (!isAdminAccount) {
                                 Text(
                                     text = tr(
-                                        "إثبات سيارة الأجرة المطلوب لموافقة الإدارة",
-                                        "Justificatif requis pour validation",
-                                        "Required taxi proof for approval"
+                                        "الوثائق المطلوبة لتوثيق السائق *",
+                                        "Documents obligatoires pour validation *",
+                                        "Required driver verification documents *"
                                     ),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
@@ -408,12 +415,48 @@ fun OnboardingScreen(
                                 )
                                 Text(
                                     text = tr(
-                                        "لن يتم تفعيل حساب السائق تلقائياً. يرجى إدخال رقم المأذونية وإرفاق صورة واضحة لسيارة الأجرة تُظهر رقم المأذونية لتراجعها الإدارة.",
-                                        "Le compte chauffeur est vérifié par l'admin. Saisissez votre numéro d'agrément et ajoutez une photo claire du taxi montrant ce numéro.",
-                                        "Driver accounts are verified by admin. Enter your permit number and attach a clear photo of your taxi showing the permit number."
+                                        "لن يتم تفعيل حساب السائق تلقائياً. يرجى إرفاق البطاقة الوطنية (الأمام والخلف)، رخصة الثقة، وصورة سيارة الأجرة التي تُظهر رقم المأذونية لتراجعها الإدارة.",
+                                        "Le compte chauffeur est vérifié par l'admin. Ajoutez la CIN (recto/verso), le permis de confiance et une photo claire du taxi montrant l'agrément.",
+                                        "Driver accounts are verified by admin. Attach National ID (front & back), Trust License, and a clear photo of your taxi showing the permit number."
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                DriverDocCaptureCard(
+                                    docType = DriverDocType.CIN_FRONT,
+                                    imageBase64 = cinFrontBase64,
+                                    onImageCaptured = {
+                                        cinFrontBase64 = it
+                                        localDocError = null
+                                    },
+                                    onError = { localDocError = it }
+                                )
+                                DriverDocCaptureCard(
+                                    docType = DriverDocType.CIN_BACK,
+                                    imageBase64 = cinBackBase64,
+                                    onImageCaptured = {
+                                        cinBackBase64 = it
+                                        localDocError = null
+                                    },
+                                    onError = { localDocError = it }
+                                )
+                                DriverDocCaptureCard(
+                                    docType = DriverDocType.TRUST_LICENSE,
+                                    imageBase64 = trustLicenseBase64,
+                                    onImageCaptured = {
+                                        trustLicenseBase64 = it
+                                        localDocError = null
+                                    },
+                                    onError = { localDocError = it }
+                                )
+                                OutlinedTextField(
+                                    value = trustLicenseExpiry,
+                                    onValueChange = { if (it.length <= 20) trustLicenseExpiry = it },
+                                    label = { Text(tr("تاريخ انتهاء رخصة الثقة (اختياري)", "Expiration permis de confiance", "Trust license expiry (optional)")) },
+                                    placeholder = { Text("مثال: 2028/12/31") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 DriverDocCaptureCard(
                                     docType = DriverDocType.TAXI_PHOTO,
@@ -456,12 +499,12 @@ fun OnboardingScreen(
                         taxiNumber,
                         vehicleModel,
                         preferredZone,
-                        null,
-                        null,
-                        null,
+                        cinFrontBase64,
+                        cinBackBase64,
+                        trustLicenseBase64,
                         taxiPhotoBase64,
-                        "",
-                        "",
+                        taxiNumber,
+                        trustLicenseExpiry,
                         ""
                     )
                 },
