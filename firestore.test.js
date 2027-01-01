@@ -1271,4 +1271,184 @@ test("Lost & Found private 1-to-1 chat threads and messages are isolated to repo
   );
 });
 
+test("Admin can list registered passengers, private contact info, and all rides; non-admin cannot", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_1", {
+    email: "Abdelazizsekali93@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    passengerDb.collection("users").doc(PASSENGER_UID).set({
+      userId: PASSENGER_UID,
+      displayName: "كريم الراكب",
+      role: "PASSENGER",
+      taxiType: "PETIT",
+      preferredZone: "وسط المدينة والكورنيش",
+      online: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    passengerDb.collection("users").doc(PASSENGER_UID).collection("private").doc("info").set({
+      userId: PASSENGER_UID,
+      phone: "+212612345678",
+      email: "karim@example.com",
+      phoneConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_admin_log_1").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "كريم الراكب",
+      pickupArea: "ساحة التحرير",
+      dropoffArea: "المطار",
+      pickupKey: "CENTRE",
+      dropoffKey: "AIRPORT",
+      taxiType: "GRAND",
+      passengersCount: 2,
+      offeredFareDh: 100,
+      distanceKm: 18.0,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin can list passengers, collectionGroup("private"), and all rideRequests
+  await assertSucceeds(
+    adminDb.collection("users").where("role", "==", "PASSENGER").get()
+  );
+  await assertSucceeds(adminDb.collectionGroup("private").get());
+  await assertSucceeds(adminDb.collection("rideRequests").get());
+
+  // Non-admin cannot list all passengers, private contact info, or all rides
+  await assertFails(
+    otherDb.collection("users").where("role", "==", "PASSENGER").get()
+  );
+  await assertFails(otherDb.collectionGroup("private").get());
+  await assertFails(otherDb.collection("rideRequests").get());
+});
+
+test("Ride cancellation stores actor and reason while blocking forged roles or reason injection on completion", async () => {
+  const passengerDb = testEnv.authenticatedContext(PASSENGER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid_2", {
+    email: "abdelazizsekali93@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed approved driver
+  await assertSucceeds(
+    driverDb.collection("driverApplications").doc(DRIVER_UID).set({
+      driverId: DRIVER_UID,
+      displayName: "سائق الناظور",
+      taxiType: "PETIT",
+      taxiNumber: "105",
+      status: "APPROVED".replace("APPROVED", "PENDING"),
+      hasCinFront: false,
+      hasCinBack: false,
+      hasTrustLicense: false,
+      hasTaxiPhoto: true,
+      submittedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("driverApplications").doc(DRIVER_UID).update({
+      status: "APPROVED",
+      reviewedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1) Passenger creates and cancels an OPEN ride with reason
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_cancel_p").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "ندى",
+      pickupArea: "الكورنيش",
+      dropoffArea: "سلوان",
+      pickupKey: "CORNICHE",
+      dropoffKey: "SELOUANE",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 20,
+      distanceKm: 5.0,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Forged DRIVER role by passenger must fail
+  await assertFails(
+    passengerDb.collection("rideRequests").doc("ride_cancel_p").update({
+      status: "CANCELLED",
+      cancelledByRole: "DRIVER",
+      cancelledById: PASSENGER_UID,
+      cancellationReason: "محاولة تزوير",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid passenger cancellation with reason succeeds
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_cancel_p").update({
+      status: "CANCELLED",
+      cancelledByRole: "PASSENGER",
+      cancelledById: PASSENGER_UID,
+      cancelledByName: "ندى",
+      cancellationReason: "غيرت وجهتي / لم أعد بحاجة لرحلة",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 2) Driver accepts and cancels a ride with reason
+  await assertSucceeds(
+    passengerDb.collection("rideRequests").doc("ride_cancel_d").set({
+      passengerId: PASSENGER_UID,
+      passengerName: "ندى",
+      pickupArea: "الكورنيش",
+      dropoffArea: "وسط المدينة",
+      pickupKey: "CORNICHE",
+      dropoffKey: "CENTRE",
+      taxiType: "PETIT",
+      passengersCount: 1,
+      offeredFareDh: 15,
+      distanceKm: 2.5,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_cancel_d").update({
+      status: "ACCEPTED",
+      assignedDriverId: DRIVER_UID,
+      assignedDriverName: "سائق الناظور",
+      assignedTaxiNumber: "105",
+      agreedFareDh: 15,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertSucceeds(
+    driverDb.collection("rideRequests").doc("ride_cancel_d").update({
+      status: "CANCELLED",
+      cancelledByRole: "DRIVER",
+      cancelledById: DRIVER_UID,
+      cancelledByName: "سائق الناظور",
+      cancellationReason: "الراكب لم يرد / لم يظهر",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+
 

@@ -103,7 +103,7 @@ fun ActiveRideScreen(
     onResolveSos: () -> Unit = {},
     onLocationDetected: (GeoPoint) -> Unit = {},
     onLocationMessage: (String) -> Unit = {},
-    onUpdateRideStatus: (String, RideStatus) -> Unit,
+    onUpdateRideStatus: (String, RideStatus, String) -> Unit,
     onWithdrawBid: (RideBid) -> Unit,
     onGoToRadar: () -> Unit
 ) {
@@ -113,6 +113,7 @@ fun ActiveRideScreen(
     val brand = TaxiNadorThemeExtras.brandColors
     var showChatSheet by remember { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
+    var pendingCancelRideId by remember { mutableStateOf<String?>(null) }
 
     val activeRide = if (role == UserRole.DRIVER) {
         (driverRidesState as? UiState.Success)?.data
@@ -569,7 +570,7 @@ fun ActiveRideScreen(
 
                             nextAction?.let { (nextStatus, label) ->
                                 Button(
-                                    onClick = { onUpdateRideStatus(activeRide.id, nextStatus) },
+                                    onClick = { onUpdateRideStatus(activeRide.id, nextStatus, "") },
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -598,12 +599,13 @@ fun ActiveRideScreen(
 
                             if (status != RideStatus.IN_PROGRESS) {
                                 OutlinedButton(
-                                    onClick = { onUpdateRideStatus(activeRide.id, RideStatus.CANCELLED) },
+                                    onClick = { pendingCancelRideId = activeRide.id },
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
+                                        .testTag("driver_cancel_ride_button")
                                 ) {
                                     Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -612,12 +614,13 @@ fun ActiveRideScreen(
                             }
                         } else if (status != RideStatus.IN_PROGRESS) {
                             OutlinedButton(
-                                onClick = { onUpdateRideStatus(activeRide.id, RideStatus.CANCELLED) },
+                                onClick = { pendingCancelRideId = activeRide.id },
                                 enabled = !isBusy,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
+                                    .testTag("passenger_cancel_ride_button")
                             ) {
                                 Text("إلغاء الطلب")
                             }
@@ -705,6 +708,18 @@ fun ActiveRideScreen(
             },
             onResolveSos = onResolveSos,
             onDismiss = { showSosDialog = false }
+        )
+    }
+
+    pendingCancelRideId?.let { rideIdToCancel ->
+        com.example.ui.components.CancelRideReasonDialog(
+            role = role,
+            isBusy = isBusy,
+            onDismiss = { pendingCancelRideId = null },
+            onConfirmCancel = { reason ->
+                onUpdateRideStatus(rideIdToCancel, RideStatus.CANCELLED, reason)
+                pendingCancelRideId = null
+            }
         )
     }
 }

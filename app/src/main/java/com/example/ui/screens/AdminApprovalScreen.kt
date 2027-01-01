@@ -30,11 +30,16 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +70,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminBroadcast
 import com.example.data.AppReleaseConfig
@@ -73,11 +79,21 @@ import com.example.data.BroadcastType
 import com.example.data.DriverApplication
 import com.example.data.DriverApprovalStatus
 import com.example.data.DriverDocType
+import com.example.data.OnlineDriver
+import com.example.data.RegisteredPassengerItem
+import com.example.data.RideRequest
+import com.example.data.RideStatus
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.i18n.tr
 import com.example.media.DriverDocImageHelper
 import com.example.media.DriverDossierExporter
+import com.example.ui.components.AdminActiveDriverCard
+import com.example.ui.components.AdminActiveDriversSummaryCard
+import com.example.ui.components.AdminPassengerCard
+import com.example.ui.components.AdminPassengersSummaryCard
+import com.example.ui.components.AdminRideRecordCard
+import com.example.ui.components.AdminRidesSummaryCard
 import com.example.ui.components.AdminUpdateCenter
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
@@ -85,6 +101,9 @@ import kotlinx.coroutines.launch
 
 private enum class AdminSection(val labelAr: String) {
     DRIVERS("اعتماد السائقين"),
+    ACTIVE_DRIVERS("السائقون العاملون"),
+    PASSENGERS("الراكبون"),
+    RIDES("الرحلات"),
     UPDATES("إرسال التحديثات")
 }
 
@@ -95,10 +114,20 @@ private enum class AdminFilter(val labelAr: String) {
     ALL("الكل")
 }
 
+private enum class AdminRideFilter(val labelAr: String) {
+    ALL("الكل"),
+    COMPLETED("مكتملة"),
+    CANCELLED("ملغاة"),
+    INCOMPLETE("غير مكتملة (مفتوحة/ملغاة/جارية)")
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminApprovalScreen(
     applicationsState: UiState<List<DriverApplication>>,
+    onlineDriversState: UiState<List<OnlineDriver>> = UiState.Success(emptyList()),
+    adminPassengersState: UiState<List<RegisteredPassengerItem>> = UiState.Success(emptyList()),
+    adminAllRidesState: UiState<List<RideRequest>> = UiState.Success(emptyList()),
     appRelease: AppReleaseConfig?,
     adminBroadcast: AdminBroadcast?,
     isBusy: Boolean,
@@ -130,11 +159,57 @@ fun AdminApprovalScreen(
     val brand = TaxiNadorThemeExtras.brandColors
     var section by remember { mutableStateOf(AdminSection.DRIVERS) }
     var filter by remember { mutableStateOf(AdminFilter.PENDING) }
+    var rideFilter by remember { mutableStateOf(AdminRideFilter.ALL) }
     var taxiClassFilter by remember { mutableStateOf<TaxiType?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var reviewingApp by remember { mutableStateOf<DriverApplication?>(null) }
 
     val allApps = (applicationsState as? UiState.Success)?.data.orEmpty()
+    val appsByDriverId = remember(allApps) {
+        allApps.associateBy { it.driverId }
+    }
+    val onlineDrivers = (onlineDriversState as? UiState.Success)?.data.orEmpty()
+    val onlineCount = onlineDrivers.size
+    val onlinePetitCount = remember(onlineDrivers) {
+        onlineDrivers.count { TaxiType.safeValueOf(it.taxiType) == TaxiType.PETIT }
+    }
+    val onlineGrandCount = remember(onlineDrivers) {
+        onlineDrivers.count { TaxiType.safeValueOf(it.taxiType) == TaxiType.GRAND }
+    }
+    val onlineGpsCount = remember(onlineDrivers) {
+        onlineDrivers.count { it.lat != null && it.lng != null }
+    }
+
+    val allPassengers = (adminPassengersState as? UiState.Success)?.data.orEmpty()
+    val passengersCount = allPassengers.size
+    val passengersWithPhoneCount = remember(allPassengers) {
+        allPassengers.count { !it.privateInfo?.phone.isNullOrBlank() }
+    }
+    val passengersConfirmedPhoneCount = remember(allPassengers) {
+        allPassengers.count { it.privateInfo?.phoneConfirmed == true && !it.privateInfo?.phone.isNullOrBlank() }
+    }
+    val passengerPhoneById = remember(allPassengers) {
+        allPassengers.mapNotNull { item ->
+            val phone = item.privateInfo?.phone?.trim().orEmpty()
+            if (phone.isBlank()) null else item.userId to phone
+        }.toMap()
+    }
+
+    val allRides = (adminAllRidesState as? UiState.Success)?.data.orEmpty()
+    val totalRidesCount = allRides.size
+    val completedRidesCount = remember(allRides) {
+        allRides.count { RideStatus.safeValueOf(it.status) == RideStatus.COMPLETED }
+    }
+    val cancelledRidesCount = remember(allRides) {
+        allRides.count { RideStatus.safeValueOf(it.status) == RideStatus.CANCELLED }
+    }
+    val openOrActiveRidesCount = remember(allRides) {
+        allRides.count {
+            val st = RideStatus.safeValueOf(it.status)
+            st != RideStatus.COMPLETED && st != RideStatus.CANCELLED
+        }
+    }
+
     val pendingCount = remember(allApps) {
         allApps.count { DriverApprovalStatus.safeValueOf(it.status) == DriverApprovalStatus.PENDING }
     }
@@ -165,6 +240,68 @@ fun AdminApprovalScreen(
                         app.agrementNumber.lowercase().contains(q) ||
                         app.vehicleModel.lowercase().contains(q) ||
                         app.preferredZone.lowercase().contains(q)
+                }
+            }
+    }
+    val filteredOnlineDrivers = remember(onlineDrivers, appsByDriverId, taxiClassFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        onlineDrivers
+            .filter { driver ->
+                taxiClassFilter == null || TaxiType.safeValueOf(driver.taxiType) == taxiClassFilter
+            }
+            .filter { driver ->
+                if (q.isEmpty()) true
+                else {
+                    val matchedApp = appsByDriverId[driver.driverId]
+                    driver.displayName.lowercase().contains(q) ||
+                        driver.taxiNumber.lowercase().contains(q) ||
+                        driver.vehicleModel.lowercase().contains(q) ||
+                        driver.preferredZone.lowercase().contains(q) ||
+                        (matchedApp?.phone?.lowercase()?.contains(q) == true) ||
+                        (matchedApp?.email?.lowercase()?.contains(q) == true) ||
+                        (matchedApp?.taxiNumber?.lowercase()?.contains(q) == true)
+                }
+            }
+    }
+    val filteredPassengers = remember(allPassengers, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) allPassengers
+        else {
+            allPassengers.filter { item ->
+                item.profile.displayName.lowercase().contains(q) ||
+                    item.profile.preferredZone.lowercase().contains(q) ||
+                    (item.privateInfo?.phone?.lowercase()?.contains(q) == true) ||
+                    (item.privateInfo?.email?.lowercase()?.contains(q) == true)
+            }
+        }
+    }
+    val filteredRides = remember(allRides, rideFilter, taxiClassFilter, searchQuery, passengerPhoneById) {
+        val q = searchQuery.trim().lowercase()
+        allRides
+            .filter { ride ->
+                val st = RideStatus.safeValueOf(ride.status)
+                when (rideFilter) {
+                    AdminRideFilter.ALL -> true
+                    AdminRideFilter.COMPLETED -> st == RideStatus.COMPLETED
+                    AdminRideFilter.CANCELLED -> st == RideStatus.CANCELLED
+                    AdminRideFilter.INCOMPLETE -> st != RideStatus.COMPLETED
+                }
+            }
+            .filter { ride ->
+                taxiClassFilter == null || TaxiType.safeValueOf(ride.taxiType) == taxiClassFilter
+            }
+            .filter { ride ->
+                if (q.isEmpty()) true
+                else {
+                    val pPhone = passengerPhoneById[ride.passengerId].orEmpty().lowercase()
+                    ride.passengerName.lowercase().contains(q) ||
+                        ride.assignedDriverName.lowercase().contains(q) ||
+                        ride.assignedTaxiNumber.lowercase().contains(q) ||
+                        ride.pickupArea.lowercase().contains(q) ||
+                        ride.dropoffArea.lowercase().contains(q) ||
+                        ride.cancellationReason.lowercase().contains(q) ||
+                        ride.cancelledByName.lowercase().contains(q) ||
+                        pPhone.contains(q)
                 }
             }
     }
@@ -202,9 +339,9 @@ fun AdminApprovalScreen(
                         )
                         Text(
                             text = tr(
-                                "الأرشيف: ${allApps.size} ملف ($approvedCount مقبول • $pendingCount بالانتظار)",
-                                "Archives : ${allApps.size} dossiers ($approvedCount validés • $pendingCount en attente)",
-                                "Archive: ${allApps.size} files ($approvedCount approved • $pendingCount pending)"
+                                "السائقون: ${allApps.size} • عاملون الآن: $onlineCount • الراكبون: $passengersCount • الرحلات: $totalRidesCount",
+                                "Chauffeurs : ${allApps.size} • Actifs : $onlineCount • Passagers : $passengersCount • Courses : $totalRidesCount",
+                                "Drivers: ${allApps.size} • Live: $onlineCount • Passengers: $passengersCount • Rides: $totalRidesCount"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -214,47 +351,68 @@ fun AdminApprovalScreen(
             }
         }
 
-        // Section switcher: Drivers vs App Updates & Broadcasts
+        // Section switcher: Approval, Active Working Drivers, Registered Passengers, Rides Log, Updates
         item {
-            Row(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AdminSection.entries.forEach { option ->
+                lazyRowItems(AdminSection.entries) { option ->
                     val selected = section == option
+                    val tabTag = when (option) {
+                        AdminSection.DRIVERS -> "admin_tab_drivers"
+                        AdminSection.ACTIVE_DRIVERS -> "admin_tab_active_drivers"
+                        AdminSection.PASSENGERS -> "admin_tab_passengers"
+                        AdminSection.RIDES -> "admin_tab_rides"
+                        AdminSection.UPDATES -> "admin_tab_updates"
+                    }
+                    val tabIcon = when (option) {
+                        AdminSection.DRIVERS -> Icons.Rounded.People
+                        AdminSection.ACTIVE_DRIVERS -> Icons.Rounded.LocalTaxi
+                        AdminSection.PASSENGERS -> Icons.Rounded.PersonSearch
+                        AdminSection.RIDES -> Icons.Rounded.Route
+                        AdminSection.UPDATES -> Icons.Rounded.Campaign
+                    }
+                    val tabLabel = when (option) {
+                        AdminSection.DRIVERS -> tr("الاعتماد ($pendingCount)", "Validation ($pendingCount)", "Approval ($pendingCount)")
+                        AdminSection.ACTIVE_DRIVERS -> tr("العاملون ($onlineCount)", "Actifs ($onlineCount)", "Active ($onlineCount)")
+                        AdminSection.PASSENGERS -> tr("الراكبون ($passengersCount)", "Passagers ($passengersCount)", "Passengers ($passengersCount)")
+                        AdminSection.RIDES -> tr("الرحلات ($totalRidesCount)", "Courses ($totalRidesCount)", "Rides ($totalRidesCount)")
+                        AdminSection.UPDATES -> tr("التحديثات", "Mises à jour", "Updates")
+                    }
+                    val selectedBg = if (option == AdminSection.ACTIVE_DRIVERS) {
+                        brand.emeraldOnline
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                     Surface(
                         onClick = { section = option },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        color = if (selected) selectedBg else MaterialTheme.colorScheme.surface,
                         border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
-                            .weight(1f)
                             .height(48.dp)
-                            .testTag(
-                                if (option == AdminSection.DRIVERS) "admin_tab_drivers" else "admin_tab_updates"
-                            )
+                            .testTag(tabTag)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         ) {
                             Icon(
-                                imageVector = if (option == AdminSection.DRIVERS) Icons.Rounded.People else Icons.Rounded.Campaign,
+                                imageVector = tabIcon,
                                 contentDescription = null,
                                 tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (option == AdminSection.DRIVERS) {
-                                    tr("اعتماد السائقين", "Chauffeurs", "Drivers")
-                                } else {
-                                    tr("إرسال التحديثات", "Mises à jour", "Send updates")
-                                },
+                                text = tabLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -262,80 +420,69 @@ fun AdminApprovalScreen(
             }
         }
 
-        if (section == AdminSection.UPDATES) {
-            item {
-                AdminUpdateCenter(
-                    currentRelease = appRelease,
-                    currentBroadcast = adminBroadcast,
-                    isBusy = isBusy,
-                    onPublishBroadcast = onPublishBroadcast,
-                    onClearBroadcast = onClearBroadcast,
-                    onPublishRelease = onPublishRelease,
-                    onClearRelease = onClearRelease
-                )
-            }
-        } else {
-            item {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { if (it.length <= 60) searchQuery = it },
-                    label = {
-                        Text(
-                            tr(
-                                "بحث بالاسم، رقم المأذونية، الهاتف أو المنطقة...",
-                                "Rechercher par nom, n° d'agrément, téléphone ou zone...",
-                                "Search by name, permit #, phone or zone..."
-                            )
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = tr("مسح البحث", "Effacer", "Clear")
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_driver_search_input")
-                )
+        when (section) {
+            AdminSection.UPDATES -> {
+                item {
+                    AdminUpdateCenter(
+                        currentRelease = appRelease,
+                        currentBroadcast = adminBroadcast,
+                        isBusy = isBusy,
+                        onPublishBroadcast = onPublishBroadcast,
+                        onClearBroadcast = onClearBroadcast,
+                        onPublishRelease = onPublishRelease,
+                        onClearRelease = onClearRelease
+                    )
+                }
             }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        AdminFilter.entries.forEach { option ->
-                            FilterChip(
-                                selected = filter == option,
-                                onClick = { filter = option },
-                                label = {
-                                    val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
-                                        "${option.labelAr} ($pendingCount)"
-                                    } else option.labelAr
-                                    Text(text, style = MaterialTheme.typography.labelSmall)
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+            AdminSection.ACTIVE_DRIVERS -> {
+                item {
+                    AdminActiveDriversSummaryCard(
+                        totalOnline = onlineCount,
+                        petitCount = onlinePetitCount,
+                        grandCount = onlineGrandCount,
+                        gpsEnabledCount = onlineGpsCount
+                    )
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { if (it.length <= 60) searchQuery = it },
+                        label = {
+                            Text(
+                                tr(
+                                    "بحث في السائقين العاملين (الاسم، المأذونية، المنطقة...)",
+                                    "Rechercher un chauffeur en service...",
+                                    "Search active drivers..."
                                 )
                             )
-                        }
-                    }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("مسح البحث", "Effacer", "Clear")
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_active_driver_search_input")
+                    )
+                }
+
+                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -358,59 +505,499 @@ fun AdminApprovalScreen(
                         }
                     }
                 }
-            }
 
-            when (applicationsState) {
-                is UiState.Loading -> item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
+                when (onlineDriversState) {
+                    is UiState.Loading -> item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
                     }
-                }
 
-                is UiState.Error -> item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = applicationsState.message,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(16.dp)
-                        )
+                    is UiState.Error -> item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = onlineDriversState.message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                     }
-                }
 
-                is UiState.Success -> {
-                    if (filteredApps.isEmpty()) {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "لا توجد طلبات سائقين في هذا التصنيف حالياً.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(20.dp)
+                    is UiState.Success -> {
+                        if (filteredOnlineDrivers.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (onlineDrivers.isEmpty()) {
+                                            tr(
+                                                "لا يوجد سائقون متصلون وعاملون في التطبيق حالياً.",
+                                                "Aucun chauffeur n'est actuellement en service.",
+                                                "No drivers are currently online and working."
+                                            )
+                                        } else {
+                                            tr(
+                                                "لا توجد نتائج مطابقة لبحثك ضمن السائقين العاملين.",
+                                                "Aucun chauffeur actif ne correspond à votre recherche.",
+                                                "No active drivers match your filter."
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = filteredOnlineDrivers,
+                                key = { it.driverId.ifBlank { it.id } }
+                            ) { driver ->
+                                val matchedApp = appsByDriverId[driver.driverId]
+                                AdminActiveDriverCard(
+                                    driver = driver,
+                                    matchedApp = matchedApp,
+                                    onInspectProfile = { app ->
+                                        reviewingApp = app
+                                        onLoadDriverDocs(app.driverId)
+                                    }
                                 )
                             }
                         }
-                    } else {
-                        items(filteredApps, key = { it.id.ifBlank { it.driverId } }) { app ->
-                            AdminApplicationCard(
-                                app = app,
-                                onInspect = {
-                                    reviewingApp = app
-                                    onLoadDriverDocs(app.driverId)
-                                }
+                    }
+                }
+            }
+
+            AdminSection.PASSENGERS -> {
+                item {
+                    AdminPassengersSummaryCard(
+                        totalPassengers = passengersCount,
+                        withPhoneCount = passengersWithPhoneCount,
+                        confirmedPhonesCount = passengersConfirmedPhoneCount
+                    )
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { if (it.length <= 60) searchQuery = it },
+                        label = {
+                            Text(
+                                tr(
+                                    "بحث في الراكبين (الاسم، الهاتف، البريد أو المنطقة...)",
+                                    "Rechercher un passager (nom, téléphone, email...)",
+                                    "Search passengers (name, phone, email, zone...)"
+                                )
                             )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("مسح البحث", "Effacer", "Clear")
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_passenger_search_input")
+                    )
+                }
+
+                when (adminPassengersState) {
+                    is UiState.Loading -> item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = adminPassengersState.message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        if (filteredPassengers.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (allPassengers.isEmpty()) {
+                                            tr(
+                                                "لا يوجد مستخدمون مسجلون كراكبين حالياً.",
+                                                "Aucun compte passager inscrit.",
+                                                "No registered passenger accounts yet."
+                                            )
+                                        } else {
+                                            tr(
+                                                "لا توجد نتائج مطابقة لبحثك في قائمة الراكبين.",
+                                                "Aucun passager ne correspond à votre recherche.",
+                                                "No passengers match your search."
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = filteredPassengers,
+                                key = { it.userId }
+                            ) { passengerItem ->
+                                AdminPassengerCard(item = passengerItem)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AdminSection.RIDES -> {
+                item {
+                    AdminRidesSummaryCard(
+                        totalRides = totalRidesCount,
+                        completedCount = completedRidesCount,
+                        cancelledCount = cancelledRidesCount,
+                        incompleteCount = openOrActiveRidesCount
+                    )
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { if (it.length <= 60) searchQuery = it },
+                        label = {
+                            Text(
+                                tr(
+                                    "بحث في الرحلات (الراكب، السائق، الوجهة أو سبب الإلغاء...)",
+                                    "Rechercher une course (passager, chauffeur, motif...)",
+                                    "Search rides (passenger, driver, route, reason...)"
+                                )
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("مسح البحث", "Effacer", "Clear")
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_rides_search_input")
+                    )
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AdminRideFilter.entries.forEach { option ->
+                                val badge = when (option) {
+                                    AdminRideFilter.ALL -> totalRidesCount
+                                    AdminRideFilter.COMPLETED -> completedRidesCount
+                                    AdminRideFilter.CANCELLED -> cancelledRidesCount
+                                    AdminRideFilter.INCOMPLETE -> cancelledRidesCount + openOrActiveRidesCount
+                                }
+                                FilterChip(
+                                    selected = rideFilter == option,
+                                    onClick = { rideFilter = option },
+                                    label = {
+                                        Text("${option.labelAr} ($badge)", style = MaterialTheme.typography.labelSmall)
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val classOptions: List<Pair<TaxiType?, String>> = listOf(
+                                null to tr("كل الأصناف", "Toutes catégories", "All classes"),
+                                TaxiType.PETIT to tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                                TaxiType.GRAND to tr("طاكسي كبير", "Grand Taxi", "Grand Taxi")
+                            )
+                            classOptions.forEach { (typeOpt, label) ->
+                                FilterChip(
+                                    selected = taxiClassFilter == typeOpt,
+                                    onClick = { taxiClassFilter = typeOpt },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.amberWarmContainer,
+                                        selectedLabelColor = brand.amberWarm
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (adminAllRidesState) {
+                    is UiState.Loading -> item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = adminAllRidesState.message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        if (filteredRides.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (allRides.isEmpty()) {
+                                            tr(
+                                                "لا توجد رحلات مسجلة في التطبيق حتى الآن.",
+                                                "Aucune course enregistrée pour le moment.",
+                                                "No rides recorded yet."
+                                            )
+                                        } else {
+                                            tr(
+                                                "لا توجد رحلات مطابقة للتصفية الحالية.",
+                                                "Aucune course ne correspond aux filtres sélectionnés.",
+                                                "No rides match the selected filters."
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = filteredRides,
+                                key = { it.id }
+                            ) { ride ->
+                                AdminRideRecordCard(
+                                    ride = ride,
+                                    passengerPhone = passengerPhoneById[ride.passengerId]
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AdminSection.DRIVERS -> {
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { if (it.length <= 60) searchQuery = it },
+                        label = {
+                            Text(
+                                tr(
+                                    "بحث بالاسم، رقم المأذونية، الهاتف أو المنطقة...",
+                                    "Rechercher par nom, n° d'agrément, téléphone ou zone...",
+                                    "Search by name, permit #, phone or zone..."
+                                )
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("مسح البحث", "Effacer", "Clear")
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_driver_search_input")
+                    )
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AdminFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = filter == option,
+                                    onClick = { filter = option },
+                                    label = {
+                                        val text = if (option == AdminFilter.PENDING && pendingCount > 0) {
+                                            "${option.labelAr} ($pendingCount)"
+                                        } else option.labelAr
+                                        Text(text, style = MaterialTheme.typography.labelSmall)
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val classOptions: List<Pair<TaxiType?, String>> = listOf(
+                                null to tr("كل الأصناف", "Toutes catégories", "All classes"),
+                                TaxiType.PETIT to tr("طاكسي صغير", "Petit Taxi", "Petit Taxi"),
+                                TaxiType.GRAND to tr("طاكسي كبير", "Grand Taxi", "Grand Taxi")
+                            )
+                            classOptions.forEach { (typeOpt, label) ->
+                                FilterChip(
+                                    selected = taxiClassFilter == typeOpt,
+                                    onClick = { taxiClassFilter = typeOpt },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.amberWarmContainer,
+                                        selectedLabelColor = brand.amberWarm
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (applicationsState) {
+                    is UiState.Loading -> item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = applicationsState.message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        if (filteredApps.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "لا توجد طلبات سائقين في هذا التصنيف حالياً.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(filteredApps, key = { it.id.ifBlank { it.driverId } }) { app ->
+                                AdminApplicationCard(
+                                    app = app,
+                                    onInspect = {
+                                        reviewingApp = app
+                                        onLoadDriverDocs(app.driverId)
+                                    }
+                                )
+                            }
                         }
                     }
                 }

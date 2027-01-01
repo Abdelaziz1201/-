@@ -29,6 +29,7 @@ import com.example.data.RIDE_REQUEST_TTL_MS
 import com.example.location.GeoPoint
 import com.example.notifications.RideNotificationHelper
 import com.example.data.PrivateUserInfo
+import com.example.data.RegisteredPassengerItem
 import com.example.data.RideBid
 import com.example.data.RideContactInfo
 import com.example.data.RideRating
@@ -194,6 +195,46 @@ class TaxiViewModel(
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
         } else {
             MutableStateFlow<UiState<List<DriverApplication>>>(UiState.Success(emptyList())).asStateFlow()
+        }
+
+    val adminPassengers: StateFlow<UiState<List<RegisteredPassengerItem>>> =
+        if (isAdmin) {
+            combine(
+                repository.observeRegisteredPassengers(currentUserId),
+                repository.observeAllPrivateInfosForAdmin(currentUserId)
+                    .catch { error ->
+                        val fs = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fs == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing admin private infos", fs ?: error)
+                        emit(emptyMap())
+                    }
+            ) { profiles, privateInfos ->
+                val list = profiles.map { profile ->
+                    val uid = profile.userId.ifBlank { profile.id }
+                    RegisteredPassengerItem(
+                        userId = uid,
+                        profile = profile,
+                        privateInfo = privateInfos[uid]
+                    )
+                }
+                UiState.Success(list) as UiState<List<RegisteredPassengerItem>>
+            }
+                .catchFirestore("observeRegisteredPassengers")
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+        } else {
+            MutableStateFlow<UiState<List<RegisteredPassengerItem>>>(UiState.Success(emptyList())).asStateFlow()
+        }
+
+    val adminAllRides: StateFlow<UiState<List<RideRequest>>> =
+        if (isAdmin) {
+            repository.observeAllRidesForAdmin(currentUserId)
+                .map<List<RideRequest>, UiState<List<RideRequest>>> { UiState.Success(it) }
+                .catchFirestore("observeAllRidesForAdmin")
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+        } else {
+            MutableStateFlow<UiState<List<RideRequest>>>(UiState.Success(emptyList())).asStateFlow()
         }
 
     val isDriverApproved: StateFlow<Boolean> =
@@ -1102,10 +1143,18 @@ class TaxiViewModel(
         }
     }
 
-    fun updateRideStatus(rideId: String, nextStatus: RideStatus) {
+    fun updateRideStatus(rideId: String, nextStatus: RideStatus, cancellationReason: String = "") {
+        val profile = currentProfileOrDefault()
+        val roleName = UserRole.safeValueOf(profile.role).name
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updateRideStatus(rideId, nextStatus)
+            repository.updateRideStatus(
+                rideId = rideId,
+                nextStatus = nextStatus,
+                cancelledByRole = if (nextStatus == RideStatus.CANCELLED) roleName else null,
+                cancelledByName = if (nextStatus == RideStatus.CANCELLED) profile.displayName else null,
+                cancellationReason = if (nextStatus == RideStatus.CANCELLED) cancellationReason else null
+            )
                 .onSuccess {
                     val msg = when (nextStatus) {
                         RideStatus.EN_ROUTE -> "تم إبلاغ الراكب أنك في الطريق"
@@ -1488,7 +1537,13 @@ class TaxiViewModel(
         if (ride.passengerId != currentUserId) return
         if (!expiredCancelRequestedIds.add(ride.id)) return
         viewModelScope.launch {
-            repository.updateRideStatus(ride.id, RideStatus.CANCELLED)
+            repository.updateRideStatus(
+                rideId = ride.id,
+                nextStatus = RideStatus.CANCELLED,
+                cancelledByRole = "SYSTEM",
+                cancelledByName = "انتهاء المهلة التلقائية",
+                cancellationReason = "انتهت مدة الطلب (5 دقائق) دون قبول عرض"
+            )
                 .onSuccess {
                     emitMessage("انتهت مدة الطلب (5 دقائق) — يمكنك إرسال طلب جديد في أي وقت")
                 }

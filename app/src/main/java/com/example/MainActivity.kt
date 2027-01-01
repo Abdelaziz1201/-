@@ -301,6 +301,8 @@ private fun AuthenticatedTaxiApp(
     val profileState by viewModel.userProfile.collectAsStateWithLifecycle()
     val myDriverAppState by viewModel.myDriverApplication.collectAsStateWithLifecycle()
     val allDriverAppsState by viewModel.allDriverApplications.collectAsStateWithLifecycle()
+    val adminPassengersState by viewModel.adminPassengers.collectAsStateWithLifecycle()
+    val adminAllRidesState by viewModel.adminAllRides.collectAsStateWithLifecycle()
     val isDriverApproved by viewModel.isDriverApproved.collectAsStateWithLifecycle()
     val selectedDriverDocs by viewModel.selectedDriverDocs.collectAsStateWithLifecycle()
     val isLoadingDocs by viewModel.isLoadingDocs.collectAsStateWithLifecycle()
@@ -637,6 +639,7 @@ private fun AuthenticatedTaxiApp(
                                     isBusy = isBusy,
                                     currentUserId = currentUserId,
                                     userLocation = userLocation,
+                                    isDriverApproved = isDriverApproved,
                                     lockedDriverTaxiType = lockedDriverTaxiType,
                                     sosAlerts = activeSosAlerts,
                                     myActiveSosAlert = myActiveSosAlert,
@@ -659,8 +662,12 @@ private fun AuthenticatedTaxiApp(
                                     onCreateRide = viewModel::createPassengerRide,
                                     onPassengerAcceptBid = viewModel::passengerAcceptBid,
                                     onPassengerRejectBid = viewModel::passengerRejectBid,
-                                    onCancelRide = { id ->
-                                        viewModel.updateRideStatus(id, com.example.data.RideStatus.CANCELLED)
+                                    onCancelRide = { id, reason ->
+                                        viewModel.updateRideStatus(
+                                            rideId = id,
+                                            nextStatus = com.example.data.RideStatus.CANCELLED,
+                                            cancellationReason = reason
+                                        )
                                     },
                                     onUpdateOpenRideOffer = viewModel::updateOpenRideOffer,
                                     onOpenActiveRide = { viewModel.selectTab(TaxiTab.ACTIVE) }
@@ -739,6 +746,9 @@ private fun AuthenticatedTaxiApp(
                             TaxiTab.ADMIN -> if (isAdmin) {
                                 AdminApprovalScreen(
                                     applicationsState = allDriverAppsState,
+                                    onlineDriversState = onlineDriversState,
+                                    adminPassengersState = adminPassengersState,
+                                    adminAllRidesState = adminAllRidesState,
                                     appRelease = appRelease,
                                     adminBroadcast = adminBroadcast,
                                     isBusy = isBusy,

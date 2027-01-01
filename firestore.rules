@@ -151,6 +151,10 @@ service cloud.firestore {
              isOptionalCoord(data, 'dropoffLng', -180, 180) &&
              isOptionalCoord(data, 'driverLat', -90, 90) &&
              isOptionalCoord(data, 'driverLng', -180, 180) &&
+             isOptionalString(data, 'cancelledByRole', 20) &&
+             isOptionalString(data, 'cancelledById', 128) &&
+             isOptionalString(data, 'cancelledByName', 60) &&
+             isOptionalString(data, 'cancellationReason', 250) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -334,8 +338,8 @@ service cloud.firestore {
 
     // ─── /users/{userId} ─────────────────────────────────────────────────────
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if isOwner(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isOwner(userId) || isAdmin();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -363,10 +367,10 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Strictly owner-only PII subcollection (phone, confirmation, email)
+      // Strictly owner-only (or verified admin read-only) PII subcollection (phone, confirmation, email)
       match /private/{docId} {
-        allow get: if isOwner(userId) && isValidId(docId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(docId);
+        allow list: if isOwner(userId) || isAdmin();
 
         allow create: if isOwner(userId) &&
                          docId == 'info' &&
@@ -420,7 +424,8 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         (resource.data.status == 'OPEN' && driverMatchesRideTaxiType(request.auth.uid, resource.data.taxiType)) ||
         resource.data.passengerId == request.auth.uid ||
-        resource.data.assignedDriverId == request.auth.uid
+        resource.data.assignedDriverId == request.auth.uid ||
+        isAdmin()
       );
 
       allow create: if isSignedIn() &&
@@ -455,10 +460,14 @@ service cloud.firestore {
                            (resource.data.status == 'OPEN' &&
                             request.resource.data.status == 'OPEN' &&
                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offeredFareDh', 'note', 'updatedAt'])) ||
-                           // Action 2: Passenger cancels OPEN or active pre-pickup ride
+                           // Action 2: Passenger cancels OPEN or active pre-pickup ride (optionally with reason)
                            (resource.data.status in ['OPEN', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED'] &&
                             request.resource.data.status == 'CANCELLED' &&
-                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                            (!('cancelledByRole' in request.resource.data) || request.resource.data.cancelledByRole in ['PASSENGER', 'SYSTEM']) &&
+                            (!('cancelledById' in request.resource.data) || request.resource.data.cancelledById == request.auth.uid) &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'status', 'cancelledByRole', 'cancelledById', 'cancelledByName', 'cancellationReason', 'updatedAt'
+                            ])) ||
                            // Action 3: Passenger accepts a driver's bid while OPEN
                            (resource.data.status == 'OPEN' &&
                             request.resource.data.status == 'ACCEPTED' &&
@@ -480,10 +489,19 @@ service cloud.firestore {
                           isApprovedDriverForTaxiType(request.auth.uid, resource.data.taxiType)) ||
                          ('assignedDriverId' in resource.data &&
                           resource.data.assignedDriverId == request.auth.uid && (
-                           // Action 5: Assigned driver progresses ride lifecycle or cancels before pickup
+                           // Action 5: Assigned driver progresses ride lifecycle or cancels before pickup (with reason)
                            (request.resource.data.assignedDriverId == resource.data.assignedDriverId &&
                             isValidDriverStatusTransition(resource.data.status, request.resource.data.status) &&
-                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                            (
+                              (request.resource.data.status != 'CANCELLED' &&
+                               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                              (request.resource.data.status == 'CANCELLED' &&
+                               (!('cancelledByRole' in request.resource.data) || request.resource.data.cancelledByRole == 'DRIVER') &&
+                               (!('cancelledById' in request.resource.data) || request.resource.data.cancelledById == request.auth.uid) &&
+                               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                                 'status', 'cancelledByRole', 'cancelledById', 'cancelledByName', 'cancellationReason', 'updatedAt'
+                               ]))
+                            )) ||
                            // Action 6: Assigned driver streams live GPS coordinates during active ride
                            (resource.data.status in ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] &&
                             request.resource.data.status == resource.data.status &&
@@ -954,6 +972,11 @@ service cloud.firestore {
                        );
 
       allow delete: if isValidId(driverId) && (isOwner(driverId) || isAdmin());
+    }
+
+    // Admin read-only collectionGroup for private passenger contact info
+    match /{path=**}/private/{docId} {
+      allow list: if isAdmin();
     }
   }
 }

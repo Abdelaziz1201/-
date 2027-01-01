@@ -96,6 +96,47 @@ class TaxiRepository(
                 throw error
             }
 
+    fun observeRegisteredPassengers(adminUid: String): Flow<List<UserProfile>> =
+        db.collection("users")
+            .whereEqualTo("role", UserRole.PASSENGER.name)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(adminUid, error, OperationType.LIST, "users?role=PASSENGER")
+                throw error
+            }
+
+    fun observeAllPrivateInfosForAdmin(adminUid: String): Flow<Map<String, PrivateUserInfo>> =
+        db.collectionGroup("private")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { doc ->
+                    val info = doc.toObject(PrivateUserInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: return@mapNotNull null
+                    val uid = info.userId.ifBlank { doc.reference.parent.parent?.id.orEmpty() }
+                    if (uid.isBlank()) null else uid to info.copy(userId = uid)
+                }.toMap()
+            }
+            .catch { error ->
+                logStreamErrorIfActive(adminUid, error, OperationType.LIST, "collectionGroup(private)")
+                throw error
+            }
+
+    fun observeAllRidesForAdmin(adminUid: String): Flow<List<RideRequest>> =
+        db.collection("rideRequests")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RideRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(adminUid, error, OperationType.LIST, "rideRequests(admin)")
+                throw error
+            }
+
     suspend fun fetchDriverDocImages(driverId: String): Result<Map<DriverDocType, String>> {
         var docPath = "driverApplications/$driverId/docs"
         return try {
@@ -981,19 +1022,36 @@ class TaxiRepository(
         }
     }
 
-    suspend fun updateRideStatus(rideId: String, nextStatus: RideStatus): Result<Unit> {
+    suspend fun updateRideStatus(
+        rideId: String,
+        nextStatus: RideStatus,
+        cancelledByRole: String? = null,
+        cancelledByName: String? = null,
+        cancellationReason: String? = null
+    ): Result<Unit> {
         var docPath = "rideRequests/$rideId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             require(rideId.isNotBlank())
             val ref = db.collection("rideRequests").document(rideId)
             docPath = ref.path
-            ref.update(
-                mapOf(
-                    "status" to nextStatus.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "status" to nextStatus.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (nextStatus == RideStatus.CANCELLED) {
+                val roleValue = cancelledByRole?.takeIf { it in setOf("PASSENGER", "DRIVER", "SYSTEM") }
+                    ?: UserRole.PASSENGER.name
+                payload["cancelledByRole"] = roleValue
+                payload["cancelledById"] = uid
+                cancelledByName?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    payload["cancelledByName"] = it.take(60)
+                }
+                cancellationReason?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    payload["cancellationReason"] = it.take(250)
+                }
+            }
+            ref.update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

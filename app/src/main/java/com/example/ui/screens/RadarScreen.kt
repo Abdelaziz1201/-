@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
@@ -84,6 +85,7 @@ import com.example.i18n.localizedLabel
 import com.example.i18n.tr
 import com.example.location.GeoPoint
 import com.example.ui.TaxiFilter
+import com.example.ui.components.CancelRideReasonDialog
 import com.example.ui.components.CreateRideBottomSheet
 import com.example.ui.components.CustomBidBottomSheet
 import com.example.ui.components.EmergencySosDialog
@@ -124,6 +126,7 @@ fun RadarScreen(
     isBusy: Boolean,
     currentUserId: String,
     userLocation: GeoPoint?,
+    isDriverApproved: Boolean = false,
     lockedDriverTaxiType: TaxiType? = null,
     sosAlerts: List<SosAlert> = emptyList(),
     myActiveSosAlert: SosAlert? = null,
@@ -160,7 +163,7 @@ fun RadarScreen(
     ) -> Unit,
     onPassengerAcceptBid: (RideRequest, RideBid) -> Unit,
     onPassengerRejectBid: (RideBid) -> Unit,
-    onCancelRide: (String) -> Unit,
+    onCancelRide: (String, String) -> Unit,
     onUpdateOpenRideOffer: (String, Long, String) -> Unit,
     onOpenActiveRide: () -> Unit
 ) {
@@ -179,6 +182,7 @@ fun RadarScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedZone by remember { mutableStateOf(radarZoneOptions.first()) }
     var zoneMenuExpanded by remember { mutableStateOf(false) }
+    var pendingCancelOpenRideId by remember { mutableStateOf<String?>(null) }
 
     var passengerTaxiType by remember { mutableStateOf(TaxiType.PETIT) }
     var passengersCount by remember { mutableIntStateOf(1) }
@@ -463,37 +467,76 @@ fun RadarScreen(
                         }
 
                         if (role == UserRole.PASSENGER) {
-                            Surface(
-                                onClick = { showPassengersDialog = true },
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("passengers_count_pill")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Surface(
+                                    onClick = { onSwitchRole(UserRole.DRIVER) },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isDriverApproved) brand.emeraldOnline.copy(alpha = 0.14f) else MaterialTheme.colorScheme.secondaryContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isDriverApproved) brand.emeraldOnline.copy(alpha = 0.45f)
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("quick_switch_to_driver_pill")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Group,
-                                        contentDescription = tr("عدد الركاب", "Passagers", "Passengers"),
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "$passengersCount",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalTaxi,
+                                            contentDescription = tr("وضع السائق", "Mode chauffeur", "Driver mode"),
+                                            tint = if (isDriverApproved) brand.emeraldOnline else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = tr("وضع السائق", "Chauffeur", "Driver"),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isDriverApproved) brand.emeraldOnline else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = { showPassengersDialog = true },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("passengers_count_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Group,
+                                            contentDescription = tr("عدد الركاب", "Passagers", "Passengers"),
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "$passengersCount",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -608,7 +651,7 @@ fun RadarScreen(
                                         passengerOpenRide.note
                                     )
                                 },
-                                onCancel = { onCancelRide(passengerOpenRide.id) }
+                                onCancel = { pendingCancelOpenRideId = passengerOpenRide.id }
                             )
                         }
                         val pendingBids = passengerBids.filter { BidStatus.safeValueOf(it.status) == BidStatus.PENDING }
@@ -1312,6 +1355,18 @@ fun RadarScreen(
             },
             onResolveSos = onResolveSos,
             onDismiss = { showSosDialog = false }
+        )
+    }
+
+    pendingCancelOpenRideId?.let { rideIdToCancel ->
+        CancelRideReasonDialog(
+            role = UserRole.PASSENGER,
+            isBusy = isBusy,
+            onDismiss = { pendingCancelOpenRideId = null },
+            onConfirmCancel = { reason ->
+                onCancelRide(rideIdToCancel, reason)
+                pendingCancelOpenRideId = null
+            }
         )
     }
 }

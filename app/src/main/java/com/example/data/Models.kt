@@ -165,6 +165,12 @@ data class PrivateUserInfo(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+data class RegisteredPassengerItem(
+    val userId: String,
+    val profile: UserProfile,
+    val privateInfo: PrivateUserInfo? = null
+)
+
 @Keep
 @IgnoreExtraProperties
 data class ManualTrip(
@@ -206,6 +212,10 @@ data class RideRequest(
     val dropoffLng: Double? = null,
     val driverLat: Double? = null,
     val driverLng: Double? = null,
+    val cancelledByRole: String = "",
+    val cancelledById: String = "",
+    val cancelledByName: String = "",
+    val cancellationReason: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

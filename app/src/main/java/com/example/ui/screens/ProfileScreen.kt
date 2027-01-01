@@ -367,18 +367,29 @@ fun ProfileScreen(
             }
         }
 
-        // Bottom prominent Role Switcher CTA (matching the reference layout)
+        // Bottom prominent Role Switcher CTA
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
             thickness = 1.dp
         )
 
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val nextRole = if (activeRole == UserRole.PASSENGER) UserRole.DRIVER else UserRole.PASSENGER
+            Text(
+                text = if (activeRole == UserRole.DRIVER) {
+                    tr("الوضع الحالي: حساب سائق", "Mode actuel : Chauffeur", "Current mode: Driver")
+                } else {
+                    tr("الوضع الحالي: حساب راكب", "Mode actuel : Passager", "Current mode: Passenger")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold
+            )
             Button(
                 onClick = { onSwitchRole(nextRole) },
                 enabled = !isBusy,
@@ -394,9 +405,9 @@ fun ProfileScreen(
             ) {
                 Text(
                     text = if (activeRole == UserRole.PASSENGER) {
-                        tr("وضع السائق", "Mode conducteur", "Driver mode")
+                        tr("التبديل إلى وضع السائق", "Passer en mode chauffeur", "Switch to Driver mode")
                     } else {
-                        tr("وضع الراكب", "Mode passager", "Passenger mode")
+                        tr("التبديل إلى وضع الراكب", "Passer en mode passager", "Switch to Passenger mode")
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
