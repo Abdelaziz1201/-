@@ -170,7 +170,7 @@ fun RadarScreen(
     onPassengerAcceptBid: (RideRequest, RideBid) -> Unit,
     onPassengerRejectBid: (RideBid) -> Unit,
     onCancelRide: (String, String) -> Unit,
-    onUpdateOpenRideOffer: (String, Long, String) -> Unit,
+    onUpdateOpenRideOffer: (String, Long, String, TaxiType) -> Unit,
     onOpenActiveRide: () -> Unit
 ) {
     val context = LocalContext.current
@@ -591,7 +591,7 @@ fun RadarScreen(
                         Surface(
                             onClick = { showSosDialog = true },
                             shape = RoundedCornerShape(16.dp),
-                            color = if (isMySosActive) Color(0xFF059669) else Color(0xFFF3A4AC),
+                            color = if (isMySosActive) Color(0xFF059669) else MaterialTheme.colorScheme.error,
                             contentColor = Color.White,
                             shadowElevation = 2.dp,
                             modifier = Modifier
@@ -1008,7 +1008,8 @@ fun RadarScreen(
                                     onUpdateOpenRideOffer(
                                         passengerOpenRide.id,
                                         passengerOpenRide.offeredFareDh + 5L,
-                                        passengerOpenRide.note
+                                        passengerOpenRide.note,
+                                        TaxiType.safeValueOf(passengerOpenRide.taxiType)
                                     )
                                 },
                                 onCancel = { pendingCancelOpenRideId = passengerOpenRide.id }

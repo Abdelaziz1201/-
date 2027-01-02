@@ -968,15 +968,21 @@ class TaxiRepository(
         }
     }
 
-    suspend fun updateOpenRideOffer(rideId: String, offeredFareDh: Long, note: String): Result<Unit> {
+    suspend fun updateOpenRideOffer(
+        rideId: String,
+        offeredFareDh: Long,
+        note: String,
+        taxiType: TaxiType = TaxiType.PETIT
+    ): Result<Unit> {
         var docPath = "rideRequests/$rideId"
         return try {
             requireUserId()
             require(rideId.isNotBlank())
             val ref = db.collection("rideRequests").document(rideId)
             docPath = ref.path
+            val minFare = NadorLocations.minFareDh(taxiType).toLong()
             val updates = mutableMapOf<String, Any>(
-                "offeredFareDh" to offeredFareDh.coerceIn(NadorLocations.MIN_FARE_PETIT_DH.toLong(), 2000L),
+                "offeredFareDh" to offeredFareDh.coerceIn(minFare, 2000L),
                 "note" to note.trim().take(200),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1104,15 +1110,15 @@ class TaxiRepository(
         return try {
             val uid = requireUserId()
             require(ride.id.isNotBlank())
-            val bidId = "${ride.id}_$uid"
-            val ref = db.collection("rideBids").document(bidId)
-            docPath = ref.path
-            val existing = ref.get().await()
             val rideTaxiType = TaxiType.safeValueOf(ride.taxiType)
             val driverTaxiType = TaxiType.safeValueOf(driverProfile.taxiType)
             require(rideTaxiType == driverTaxiType) {
                 "لا يمكن تقديم عرض لطلب يخص صنف سيارة أجرة مختلف"
             }
+            val bidId = "${ride.id}_$uid"
+            val ref = db.collection("rideBids").document(bidId)
+            docPath = ref.path
+            val existing = ref.get().await()
             val minFare = maxOf(
                 NadorLocations.minFareDh(rideTaxiType),
                 NadorLocations.minFareDh(driverTaxiType)
@@ -1183,6 +1189,7 @@ class TaxiRepository(
             val rideRef = db.collection("rideRequests").document(ride.id)
             val bidRef = db.collection("rideBids").document(bid.id)
             docPath = rideRef.path
+            val minFare = NadorLocations.minFareDh(TaxiType.safeValueOf(ride.taxiType)).toLong()
             batch.update(
                 rideRef,
                 mapOf(
@@ -1190,7 +1197,7 @@ class TaxiRepository(
                     "assignedDriverId" to bid.driverId,
                     "assignedDriverName" to bid.driverName.trim().ifBlank { "سائق طاكسي" }.take(60),
                     "assignedTaxiNumber" to bid.taxiNumber.trim().take(20),
-                    "agreedFareDh" to bid.bidFareDh.coerceIn(5L, 2000L),
+                    "agreedFareDh" to bid.bidFareDh.coerceIn(minFare, 2000L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )

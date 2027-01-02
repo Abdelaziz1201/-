@@ -84,6 +84,7 @@ import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint as OsmGeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -91,20 +92,25 @@ import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
 
-private val CARTO_VOYAGER_RETINA = XYTileSource(
-    "CartoVoyagerHD",
+private val ESRI_WORLD_STREET_MAP = object : XYTileSource(
+    "EsriWorldStreetMap",
     0,
-    20,
-    512,
-    "@2x.png",
+    18,
+    256,
+    "",
     arrayOf(
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://d.basemaps.cartocdn.com/rastertiles/voyager/"
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/",
+        "https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/"
     ),
-    "© OpenStreetMap contributors © CARTO"
-)
+    "Tiles © Esri — OpenStreetMap contributors"
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        val z = MapTileIndex.getZoom(pMapTileIndex)
+        val y = MapTileIndex.getY(pMapTileIndex)
+        val x = MapTileIndex.getX(pMapTileIndex)
+        return "$baseUrl$z/$y/$x"
+    }
+}
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -136,12 +142,16 @@ fun NadorOsmMap(
     val brand = TaxiNadorThemeExtras.brandColors
     val colorScheme = MaterialTheme.colorScheme
 
-    // Configure OSMDroid once with larger tile cache & multi-threaded downloads for crisp HD tiles
+    // Configure OSMDroid once with larger tile cache & purge old poisoned Carto watermark tiles
     remember(context) {
         val cfg = Configuration.getInstance()
         val appCtx = context.applicationContext
         val baseDir = File(appCtx.cacheDir, "osmdroid").apply { mkdirs() }
         val tileDir = File(baseDir, "tiles").apply { mkdirs() }
+        runCatching {
+            val staleCartoDir = File(tileDir, "CartoVoyagerHD")
+            if (staleCartoDir.exists()) staleCartoDir.deleteRecursively()
+        }
         cfg.osmdroidBasePath = baseDir
         cfg.osmdroidTileCache = tileDir
         cfg.userAgentValue = "TaxiNador/${BuildConfig.VERSION_NAME} (${appCtx.packageName})"
@@ -193,6 +203,7 @@ fun NadorOsmMap(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            badgeDrawableCache.clear()
             runCatching { mapViewRef?.onDetach() }
         }
     }
@@ -313,9 +324,10 @@ fun NadorOsmMap(
     }
 
     // Drive pulsing/flashing SOS rings ONLY when there is at least one active SOS alert
+    // Quantize to 8 steps/sec so OSMDroid doesn't tear down & rebuild overlays 60 times/sec
     val sosPulsePhase = if (sosAlerts.isNotEmpty()) {
         val infiniteTransition = rememberInfiniteTransition(label = "sos_pulse")
-        infiniteTransition.animateFloat(
+        val rawPhase = infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -324,6 +336,7 @@ fun NadorOsmMap(
             ),
             label = "sos_pulse_phase"
         ).value
+        (rawPhase * 8f).toInt() / 8f
     } else {
         0f
     }
@@ -405,7 +418,9 @@ fun NadorOsmMap(
     }
 
     // Live ETA/Distance badge text during an active ride
-    val activeRoute = primaryRoadRoute ?: tripRoadRoute
+    val currentPrimaryRoute = primaryRoadRoute
+    val currentTripRoute = tripRoadRoute
+    val activeRoute = currentPrimaryRoute ?: currentTripRoute
     val etaBannerText = when {
         activeRideStatus == RideStatus.IN_PROGRESS && activeRoute != null -> tr(
             "الوجهة: ${activeRoute.distanceKm} كم • ~${activeRoute.durationMinutes} د",
@@ -417,15 +432,15 @@ fun NadorOsmMap(
             "Le chauffeur est arrivé !",
             "Driver has arrived at pickup!"
         )
-        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE) && primaryRoadRoute != null -> tr(
-            "السائق يبعد ${primaryRoadRoute!!.distanceKm} كم • ~${primaryRoadRoute!!.durationMinutes} د",
-            "Chauffeur à ${primaryRoadRoute!!.distanceKm} km • ~${primaryRoadRoute!!.durationMinutes} min",
-            "Driver ${primaryRoadRoute!!.distanceKm} km away • ~${primaryRoadRoute!!.durationMinutes} min"
+        activeRideStatus in listOf(RideStatus.ACCEPTED, RideStatus.EN_ROUTE) && currentPrimaryRoute != null -> tr(
+            "السائق يبعد ${currentPrimaryRoute.distanceKm} كم • ~${currentPrimaryRoute.durationMinutes} د",
+            "Chauffeur à ${currentPrimaryRoute.distanceKm} km • ~${currentPrimaryRoute.durationMinutes} min",
+            "Driver ${currentPrimaryRoute.distanceKm} km away • ~${currentPrimaryRoute.durationMinutes} min"
         )
-        focusedRoute != null && tripRoadRoute != null -> tr(
-            "المسافة: ${tripRoadRoute!!.distanceKm} كم • ~${tripRoadRoute!!.durationMinutes} د",
-            "Distance : ${tripRoadRoute!!.distanceKm} km • ~${tripRoadRoute!!.durationMinutes} min",
-            "Distance: ${tripRoadRoute!!.distanceKm} km • ~${tripRoadRoute!!.durationMinutes} min"
+        focusedRoute != null && currentTripRoute != null -> tr(
+            "المسافة: ${currentTripRoute.distanceKm} كم • ~${currentTripRoute.durationMinutes} د",
+            "Distance : ${currentTripRoute.distanceKm} km • ~${currentTripRoute.durationMinutes} min",
+            "Distance: ${currentTripRoute.distanceKm} km • ~${currentTripRoute.durationMinutes} min"
         )
         else -> null
     }
@@ -449,17 +464,17 @@ fun NadorOsmMap(
                 factory = { ctx ->
                     MapView(ctx).apply {
                         setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                        setTileSource(CARTO_VOYAGER_RETINA)
+                        setTileSource(ESRI_WORLD_STREET_MAP)
                         setMultiTouchControls(true)
                         isFlingEnabled = true
-                        // 512px @2x tiles: scale gently relative to 2x density so streets stay crisp without stretching
-                        isTilesScaledToDpi = false
-                        tilesScaleFactor = (ctx.resources.displayMetrics.density / 2.0f).coerceIn(1.0f, 1.45f)
+                        // Scale 256px Esri tiles cleanly to screen DPI so Arabic/French street labels stay legible
+                        isTilesScaledToDpi = true
+                        tilesScaleFactor = 1.0f
                         overlayManager.tilesOverlay.loadingBackgroundColor = AndroidColor.parseColor("#ECEEF2")
                         overlayManager.tilesOverlay.loadingLineColor = AndroidColor.parseColor("#DDE1E7")
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                         minZoomLevel = 10.5
-                        maxZoomLevel = 20.0
+                        maxZoomLevel = 19.0
                         controller.setZoom(14.5)
                         controller.setCenter(
                             OsmGeoPoint(

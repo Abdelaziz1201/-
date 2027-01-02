@@ -341,7 +341,7 @@ object NadorDailyInfoProvider {
 
     /**
      * Offline astronomical calculation for Nador (35.1681 N, -2.9335 W) using Moroccan
-     * Habous angles (Fajr 19 deg, Isha 17 deg) in Africa/Casablanca local time.
+     * Habous angles (Fajr 19 deg, Isha 17 deg) in GMT local time.
      */
     fun computeOfflineNadorPrayers(
         nowMillis: Long = System.currentTimeMillis(),

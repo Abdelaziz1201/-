@@ -123,9 +123,10 @@ fun RideRatingDialog(
                         FilterChip(
                             selected = selectedTag == tag,
                             onClick = {
-                                selectedTag = if (selectedTag == tag) null else tag
-                                if (comment.isBlank() && selectedTag != null) {
-                                    comment = selectedTag!!
+                                val nextTag = if (selectedTag == tag) null else tag
+                                selectedTag = nextTag
+                                if (comment.isBlank() && nextTag != null) {
+                                    comment = nextTag
                                 }
                             },
                             label = {

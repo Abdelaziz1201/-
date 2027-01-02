@@ -503,7 +503,7 @@ fun CreateRideBottomSheet(
         }
     }
 
-    suspend fun resolveDropoffQuery(query: String): Boolean {
+    suspend fun resolveDropoffQuery(query: String, autoSelectTaxiType: Boolean = true): Boolean {
         val clean = query.trim()
         if (clean.isEmpty()) return false
         isGeocodingDropoff = true
@@ -515,7 +515,9 @@ fun CreateRideBottomSheet(
             dropoffLng = geocoded.longitude
             val nearest = NadorLocations.nearestLandmark(geocoded.latitude, geocoded.longitude)
             dropoffKey = nearest.key
-            taxiType = NadorLocations.suggestedTaxiType(pickupKey, dropoffKey)
+            if (autoSelectTaxiType) {
+                taxiType = NadorLocations.suggestedTaxiType(pickupKey, dropoffKey)
+            }
             dropoffStatus = "✓ تم تحديد الوجهة على الخريطة (قرب ${nearest.shortNameAr})"
             return true
         }
@@ -525,7 +527,9 @@ fun CreateRideBottomSheet(
             dropoffKey = matched.key
             dropoffLat = matched.lat
             dropoffLng = matched.lng
-            taxiType = NadorLocations.suggestedTaxiType(pickupKey, matched.key)
+            if (autoSelectTaxiType) {
+                taxiType = NadorLocations.suggestedTaxiType(pickupKey, matched.key)
+            }
             dropoffStatus = "✓ تمت مطابقة الوجهة مع ${matched.shortNameAr}"
             return true
         }
@@ -942,7 +946,7 @@ fun CreateRideBottomSheet(
                             val cleanPickup = pickupText.trim()
                             val cleanDropoff = dropoffText.trim()
                             if (dropoffLat == null || dropoffLng == null) {
-                                resolveDropoffQuery(cleanDropoff)
+                                resolveDropoffQuery(cleanDropoff, autoSelectTaxiType = false)
                             }
                             if (pickupLat == null || pickupLng == null) {
                                 val matchedP = NadorLocations.matchByQuery(cleanPickup)
@@ -968,6 +972,7 @@ fun CreateRideBottomSheet(
                             } else {
                                 NadorLocations.estimateDistanceKm(pickupKey, dropoffKey)
                             }
+                            val safeFinalFare = offeredFare.coerceAtLeast(NadorLocations.minFareDh(taxiType).toLong())
                             isSubmitting = false
                             onCreateRide(
                                 cleanPickup,
@@ -982,7 +987,7 @@ fun CreateRideBottomSheet(
                                 taxiType,
                                 shareMode,
                                 passengers.toLong(),
-                                offeredFare,
+                                safeFinalFare,
                                 note
                             )
                         }

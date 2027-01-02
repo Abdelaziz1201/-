@@ -421,7 +421,7 @@ class TaxiViewModel(
                     } else if (_selectedTab.value == TaxiTab.EARNINGS) {
                         _selectedTab.value = TaxiTab.RADAR
                     }
-                    val syncKey = "${approved}_${effectiveProfile.role}_${effectiveProfile.online}_${effectiveProfile.taxiType}_${effectiveProfile.taxiNumber}_${effectiveProfile.preferredZone}_${effectiveProfile.displayName}"
+                    val syncKey = "${approved}_${effectiveProfile.role}_${effectiveProfile.online}_${effectiveProfile.taxiType}_${effectiveProfile.taxiNumber}_${effectiveProfile.vehicleModel}_${effectiveProfile.preferredZone}_${effectiveProfile.displayName}"
                     if (syncKey != presenceSyncedForKey) {
                         presenceSyncedForKey = syncKey
                         repository.syncOnlineDriverPresence(effectiveProfile, canGoOnline = approved)
@@ -1384,10 +1384,15 @@ class TaxiViewModel(
         }
     }
 
-    fun updateOpenRideOffer(rideId: String, newFareDh: Long, note: String) {
+    fun updateOpenRideOffer(
+        rideId: String,
+        newFareDh: Long,
+        note: String,
+        taxiType: TaxiType = TaxiType.PETIT
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updateOpenRideOffer(rideId, newFareDh, note)
+            repository.updateOpenRideOffer(rideId, newFareDh, note, taxiType)
                 .onSuccess { emitMessage("تم تحديث السعر المقترح إلى $newFareDh د.م.") }
                 .onFailure { emitMessage(friendlyFirestoreErrorMessage(it)) }
             _isBusy.value = false

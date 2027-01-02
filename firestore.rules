@@ -598,6 +598,7 @@ service cloud.firestore {
     // ─── /rideBids/{bidId} ───────────────────────────────────────────────────
     match /rideBids/{bidId} {
       allow get: if isSignedIn() && isValidId(bidId) && (
+        resource == null ||
         existing().driverId == request.auth.uid ||
         existing().passengerId == request.auth.uid
       );

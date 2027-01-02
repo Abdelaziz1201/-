@@ -146,9 +146,7 @@ fun NadorDailyInfoCard(
         AppLanguage.EN -> if (isDayGreeting) "Good day" else "Good evening"
     }
     val cityName = tr("الناظور", "Nador", "Nador")
-    val primaryColor = MaterialTheme.colorScheme.primary
-
-    val gradientBrush = remember(primaryColor) {
+    val gradientBrush = remember {
         Brush.horizontalGradient(
             colors = listOf(
                 Color(0xFFC8102E),
