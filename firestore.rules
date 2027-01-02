@@ -136,6 +136,7 @@ service cloud.firestore {
              data.pickupKey is string && data.pickupKey.size() >= 1 && data.pickupKey.size() <= 40 &&
              data.dropoffKey is string && data.dropoffKey.size() >= 1 && data.dropoffKey.size() <= 40 &&
              data.taxiType in ['PETIT', 'GRAND'] &&
+             (!('shareMode' in data) || data.shareMode in ['SHARED', 'PRIVATE']) &&
              data.passengersCount is int && data.passengersCount >= 1 && data.passengersCount <= 6 &&
              isValidMinFare(data.taxiType, data.offeredFareDh) &&
              data.distanceKm is number && data.distanceKm >= 0.1 && data.distanceKm <= 200 &&
@@ -443,7 +444,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'passengerId', 'passengerName', 'pickupArea', 'dropoffArea',
-                         'pickupKey', 'dropoffKey', 'taxiType', 'passengersCount',
+                         'pickupKey', 'dropoffKey', 'taxiType', 'shareMode', 'passengersCount',
                          'offeredFareDh', 'distanceKm', 'note', 'status',
                          'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng',
                          'createdAt', 'updatedAt'
@@ -633,10 +634,12 @@ service cloud.firestore {
                        incoming().passengerId == existing().passengerId &&
                        incoming().driverId == existing().driverId &&
                        incoming().createdAt == existing().createdAt && (
-                         // Driver updates counter-offer amount/ETA, withdraws, or re-submits after withdrawing
+                         // Driver updates counter-offer amount/ETA, withdraws, or re-submits while ride is OPEN
                          (existing().driverId == request.auth.uid &&
-                          existing().status in ['PENDING', 'WITHDRAWN'] &&
+                          existing().status in ['PENDING', 'WITHDRAWN', 'REJECTED'] &&
                           incoming().status in ['PENDING', 'WITHDRAWN'] &&
+                          exists(/databases/$(database)/documents/rideRequests/$(existing().rideId)) &&
+                          get(/databases/$(database)/documents/rideRequests/$(existing().rideId)).data.status == 'OPEN' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['bidFareDh', 'etaMinutes', 'status', 'updatedAt'])) ||
                          // Passenger accepts or rejects a pending bid
                          (existing().passengerId == request.auth.uid &&

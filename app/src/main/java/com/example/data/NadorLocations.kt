@@ -109,8 +109,13 @@ object NadorLocations {
     fun minFareDh(taxiType: TaxiType): Int =
         if (taxiType == TaxiType.PETIT) MIN_FARE_PETIT_DH else MIN_FARE_GRAND_DH
 
-    fun suggestedFareDh(distanceKm: Double, taxiType: TaxiType, passengers: Int): Int {
-        return if (taxiType == TaxiType.PETIT) {
+    fun suggestedFareDh(
+        distanceKm: Double,
+        taxiType: TaxiType,
+        passengers: Int,
+        shareMode: TaxiShareMode = TaxiShareMode.SHARED
+    ): Int {
+        val sharedFare = if (taxiType == TaxiType.PETIT) {
             if (distanceKm <= 2.4 && passengers == 1) {
                 MIN_FARE_PETIT_DH
             } else {
@@ -120,6 +125,12 @@ object NadorLocations {
         } else {
             val base = 15.0 + distanceKm * 3.8 + (passengers - 1) * 4.0
             ((base / 5.0).roundToInt() * 5).coerceIn(MIN_FARE_GRAND_DH, 350)
+        }
+        if (shareMode == TaxiShareMode.SHARED) return sharedFare
+        return if (taxiType == TaxiType.PETIT) {
+            (sharedFare * 1.45).roundToInt().coerceIn(15, 320)
+        } else {
+            (((sharedFare * 1.75) / 5.0).roundToInt() * 5).coerceIn(25, 450)
         }
     }
 

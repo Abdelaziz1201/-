@@ -66,10 +66,12 @@ import com.example.data.OnlineDriver
 import com.example.data.PresetTaxiRoute
 import com.example.data.RideBid
 import com.example.data.RideRequest
+import com.example.data.TaxiShareMode
 import com.example.data.TaxiType
 import com.example.i18n.tr
 import com.example.ui.components.RideCountdownBadge
 import com.example.ui.components.RouteTimeline
+import com.example.ui.components.TaxiShareModeBadge
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -146,11 +148,12 @@ fun PresetRouteRow(
     passengers: Int,
     isFavorite: Boolean,
     onSelect: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    shareMode: TaxiShareMode = TaxiShareMode.SHARED
 ) {
     val fromLabel = tr(route.fromLabelAr, route.fromLabelFr, route.fromLabelEn)
     val toLabel = tr(route.toLabelAr, route.toLabelFr, route.toLabelEn)
-    val estFare = route.suggestedFareDh(taxiType, passengers)
+    val estFare = route.suggestedFareDh(taxiType, passengers, shareMode)
     val estKm = route.estimatedDistanceKm
     val primary = MaterialTheme.colorScheme.primary
 
@@ -446,10 +449,11 @@ fun RideRequestCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TaxiTypeBadge(taxiType = taxiType)
+                    TaxiShareModeBadge(shareMode = TaxiShareMode.safeValueOf(ride.shareMode))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -667,6 +671,7 @@ fun PassengerOpenRideCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TaxiTypeBadge(TaxiType.safeValueOf(ride.taxiType))
+                    TaxiShareModeBadge(TaxiShareMode.safeValueOf(ride.shareMode))
                     RideCountdownBadge(ride = ride, onExpired = onExpired)
                 }
                 Text(
@@ -710,11 +715,13 @@ fun PassengerOpenRideCard(
 @Composable
 fun IncomingBidCard(
     bid: RideBid,
+    passengerOfferedFareDh: Long = bid.bidFareDh,
     driverRating: Pair<Double, Int>? = null,
     onAccept: () -> Unit,
     onReject: () -> Unit
 ) {
     val brand = TaxiNadorThemeExtras.brandColors
+    val fareDiff = bid.bidFareDh - passengerOfferedFareDh
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -762,6 +769,35 @@ fun IncomingBidCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (fareDiff > 0L) brand.amberWarmContainer else brand.emeraldOnline.copy(alpha = 0.14f),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                fareDiff > 0L -> tr(
+                                    "زيادة في الثمن (+$fareDiff د.م.)",
+                                    "Hausse proposée (+$fareDiff DH)",
+                                    "+$fareDiff DH counter-offer"
+                                )
+                                fareDiff < 0L -> tr(
+                                    "تخفيض في الثمن ($fareDiff د.م.)",
+                                    "Réduction ($fareDiff DH)",
+                                    "$fareDiff DH discount"
+                                )
+                                else -> tr(
+                                    "عرض بسعرك المقترح",
+                                    "Au prix proposé",
+                                    "Matches your offer"
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (fareDiff > 0L) brand.amberWarm else brand.emeraldOnline,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(

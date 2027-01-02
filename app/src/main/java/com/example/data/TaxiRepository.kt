@@ -920,6 +920,7 @@ class TaxiRepository(
         dropoffLng: Double?,
         distanceKm: Double,
         taxiType: TaxiType,
+        shareMode: TaxiShareMode = TaxiShareMode.SHARED,
         passengersCount: Long,
         offeredFareDh: Long,
         note: String
@@ -938,6 +939,7 @@ class TaxiRepository(
                 "pickupKey" to pickupKey.trim().ifBlank { "CENTRE" }.take(40),
                 "dropoffKey" to dropoffKey.trim().ifBlank { "CORNICHE" }.take(40),
                 "taxiType" to taxiType.name,
+                "shareMode" to shareMode.name,
                 "passengersCount" to passengersCount.coerceIn(1L, 6L),
                 "offeredFareDh" to offeredFareDh.coerceIn(minFare, 2000L),
                 "distanceKm" to distanceKm.coerceIn(0.1, 200.0),

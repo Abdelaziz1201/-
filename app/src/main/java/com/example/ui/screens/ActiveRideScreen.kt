@@ -63,6 +63,7 @@ import com.example.data.RideContactInfo
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.SosAlert
+import com.example.data.TaxiShareMode
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -76,6 +77,7 @@ import com.example.ui.components.FocusedRoutePoints
 import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.RideChatBottomSheet
 import com.example.ui.components.RouteTimeline
+import com.example.ui.components.TaxiShareModeBadge
 import com.example.ui.components.TaxiTypeBadge
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -398,7 +400,13 @@ fun ActiveRideScreen(
                                     )
                                 }
                             }
-                            TaxiTypeBadge(TaxiType.safeValueOf(activeRide.taxiType))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TaxiShareModeBadge(TaxiShareMode.safeValueOf(activeRide.shareMode))
+                                TaxiTypeBadge(TaxiType.safeValueOf(activeRide.taxiType))
+                            }
                         }
 
                         if (activeRide.note.isNotBlank()) {

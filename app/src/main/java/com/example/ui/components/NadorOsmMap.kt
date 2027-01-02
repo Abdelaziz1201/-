@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
+import com.example.data.RideBid
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.SosAlert
@@ -80,7 +81,7 @@ import com.example.location.RoadRouteHelper
 import com.example.ui.theme.TaxiNadorThemeExtras
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint as OsmGeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
@@ -90,6 +91,21 @@ import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
 
+private val CARTO_VOYAGER_RETINA = XYTileSource(
+    "CartoVoyagerHD",
+    0,
+    20,
+    512,
+    "@2x.png",
+    arrayOf(
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://d.basemaps.cartocdn.com/rastertiles/voyager/"
+    ),
+    "© OpenStreetMap contributors © CARTO"
+)
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun NadorOsmMap(
@@ -98,6 +114,7 @@ fun NadorOsmMap(
     onRidePinClick: (RideRequest) -> Unit,
     modifier: Modifier = Modifier,
     onlineDrivers: List<OnlineDriver> = emptyList(),
+    negotiatingBids: List<RideBid> = emptyList(),
     showDriversMode: Boolean = false,
     focusedRoute: FocusedRoutePoints? = null,
     activeRideStatus: RideStatus? = null,
@@ -119,7 +136,7 @@ fun NadorOsmMap(
     val brand = TaxiNadorThemeExtras.brandColors
     val colorScheme = MaterialTheme.colorScheme
 
-    // Configure OSMDroid once using app cache directory (no extra storage permission required)
+    // Configure OSMDroid once with larger tile cache & multi-threaded downloads for crisp HD tiles
     remember(context) {
         val cfg = Configuration.getInstance()
         val appCtx = context.applicationContext
@@ -128,7 +145,11 @@ fun NadorOsmMap(
         cfg.osmdroidBasePath = baseDir
         cfg.osmdroidTileCache = tileDir
         cfg.userAgentValue = "TaxiNador/${BuildConfig.VERSION_NAME} (${appCtx.packageName})"
-        cfg.cacheMapTileCount = 120
+        cfg.cacheMapTileCount = 260
+        cfg.tileDownloadThreads = 4
+        cfg.tileFileSystemThreads = 2
+        cfg.tileDownloadMaxQueueSize = 40
+        cfg.tileFileSystemCacheMaxBytes = 150L * 1024L * 1024L
         true
     }
 
@@ -427,13 +448,19 @@ fun NadorOsmMap(
                     .testTag("osm_real_map_view"),
                 factory = { ctx ->
                     MapView(ctx).apply {
-                        setTileSource(TileSourceFactory.MAPNIK)
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                        setTileSource(CARTO_VOYAGER_RETINA)
                         setMultiTouchControls(true)
-                        isTilesScaledToDpi = true
+                        isFlingEnabled = true
+                        // 512px @2x tiles: scale gently relative to 2x density so streets stay crisp without stretching
+                        isTilesScaledToDpi = false
+                        tilesScaleFactor = (ctx.resources.displayMetrics.density / 2.0f).coerceIn(1.0f, 1.45f)
+                        overlayManager.tilesOverlay.loadingBackgroundColor = AndroidColor.parseColor("#ECEEF2")
+                        overlayManager.tilesOverlay.loadingLineColor = AndroidColor.parseColor("#DDE1E7")
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                         minZoomLevel = 10.5
-                        maxZoomLevel = 19.0
-                        controller.setZoom(14.0)
+                        maxZoomLevel = 20.0
+                        controller.setZoom(14.5)
                         controller.setCenter(
                             OsmGeoPoint(
                                 LocationHelper.NADOR_CENTER.latitude,
@@ -460,18 +487,32 @@ fun NadorOsmMap(
                 update = { map ->
                     map.overlays.clear()
 
-                    // 1) Trip Route Polyline (pickup -> dropoff)
+                    // 1) Trip Route Polyline (pickup -> dropoff) with crisp white outer casing
                     val tripPts = tripRoadRoute?.points
                         ?: if (pickupPoint != null && dropoffPoint != null) listOf(pickupPoint, dropoffPoint) else emptyList()
                     if (tripPts.size >= 2) {
+                        val osmTripPts = tripPts.map { OsmGeoPoint(it.latitude, it.longitude) }
+                        val isDimmed = primaryRoadRoute != null && activeRideStatus != RideStatus.IN_PROGRESS
+                        if (!isDimmed) {
+                            val tripCasing = Polyline(map).apply {
+                                setPoints(osmTripPts)
+                                outlinePaint.isAntiAlias = true
+                                outlinePaint.color = AndroidColor.WHITE
+                                outlinePaint.strokeWidth = 17f
+                                outlinePaint.strokeCap = Paint.Cap.ROUND
+                                outlinePaint.strokeJoin = Paint.Join.ROUND
+                            }
+                            map.overlays.add(tripCasing)
+                        }
                         val tripLine = Polyline(map).apply {
-                            setPoints(tripPts.map { OsmGeoPoint(it.latitude, it.longitude) })
-                            outlinePaint.color = if (primaryRoadRoute != null && activeRideStatus != RideStatus.IN_PROGRESS) {
+                            setPoints(osmTripPts)
+                            outlinePaint.isAntiAlias = true
+                            outlinePaint.color = if (isDimmed) {
                                 AndroidColor.parseColor("#88666E7A")
                             } else {
                                 AndroidColor.parseColor("#D9202C")
                             }
-                            outlinePaint.strokeWidth = if (primaryRoadRoute != null && activeRideStatus != RideStatus.IN_PROGRESS) 7f else 11f
+                            outlinePaint.strokeWidth = if (isDimmed) 7f else 11f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                             outlinePaint.strokeJoin = Paint.Join.ROUND
                         }
@@ -481,13 +522,24 @@ fun NadorOsmMap(
                     // 2) Live Approach/Active Polyline (driver live GPS -> pickup or destination)
                     val livePts = primaryRoadRoute?.points.orEmpty()
                     if (livePts.size >= 2) {
+                        val osmLivePts = livePts.map { OsmGeoPoint(it.latitude, it.longitude) }
+                        val liveCasing = Polyline(map).apply {
+                            setPoints(osmLivePts)
+                            outlinePaint.isAntiAlias = true
+                            outlinePaint.color = AndroidColor.WHITE
+                            outlinePaint.strokeWidth = 18f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
                         val liveLine = Polyline(map).apply {
-                            setPoints(livePts.map { OsmGeoPoint(it.latitude, it.longitude) })
+                            setPoints(osmLivePts)
+                            outlinePaint.isAntiAlias = true
                             outlinePaint.color = AndroidColor.parseColor("#1976D2")
                             outlinePaint.strokeWidth = 12f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
                             outlinePaint.strokeJoin = Paint.Join.ROUND
                         }
+                        map.overlays.add(liveCasing)
                         map.overlays.add(liveLine)
                     }
 
@@ -566,8 +618,45 @@ fun NadorOsmMap(
                         map.overlays.add(driverMarker)
                     }
 
-                    // 6) Online Drivers Mode (Passenger browsing taxis)
-                    if (showDriversMode) {
+                    // 6) Negotiating Drivers ONLY (drivers who submitted an offer or raised fare for passenger)
+                    if (negotiatingBids.isNotEmpty()) {
+                        val driversById = onlineDrivers.associateBy { it.driverId }
+                        negotiatingBids.take(20).forEachIndexed { idx, bid ->
+                            val onlineDriver = driversById[bid.driverId]
+                            val pt = when {
+                                onlineDriver?.lat != null && onlineDriver.lng != null ->
+                                    OsmGeoPoint(onlineDriver.lat, onlineDriver.lng)
+                                onlineDriver != null -> {
+                                    val lm = NadorLocations.find(onlineDriver.zoneKey) ?: NadorLocations.all.first()
+                                    OsmGeoPoint(lm.lat, lm.lng)
+                                }
+                                pickupPoint != null -> {
+                                    val offsetLat = ((idx % 3) - 1) * 0.0012
+                                    val offsetLng = ((idx / 3) - 0.5) * 0.0012
+                                    OsmGeoPoint(pickupPoint.latitude + offsetLat, pickupPoint.longitude + offsetLng)
+                                }
+                                else -> OsmGeoPoint(LocationHelper.NADOR_CENTER.latitude, LocationHelper.NADOR_CENTER.longitude)
+                            }
+                            val taxiType = TaxiType.safeValueOf(bid.taxiType)
+                            val badgeLabel = "${bid.bidFareDh} د"
+                            val bgHex = if (taxiType == TaxiType.PETIT) "#D9202C" else "#0F766E"
+                            val marker = Marker(map).apply {
+                                position = pt
+                                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                title = "${bid.driverName} • ${bid.bidFareDh} د.م."
+                                snippet = "${taxiType.labelAr} • وصول خلال ${bid.etaMinutes} د"
+                                icon = cachedBadge("bidTaxi|$badgeLabel|$bgHex|#F59E0B") {
+                                    createTaxiBadgeDrawable(
+                                        context = context,
+                                        label = badgeLabel,
+                                        bgHex = bgHex,
+                                        ringHex = "#F59E0B"
+                                    )
+                                }
+                            }
+                            map.overlays.add(marker)
+                        }
+                    } else if (showDriversMode) {
                         onlineDrivers.take(20).forEach { driver ->
                             val pt = if (driver.lat != null && driver.lng != null) {
                                 OsmGeoPoint(driver.lat, driver.lng)
@@ -597,7 +686,7 @@ fun NadorOsmMap(
                     }
 
                     // 7) Open Rides Mode (Driver Radar browsing requests)
-                    if (focusedRoute == null && !showDriversMode) {
+                    if (focusedRoute == null && !showDriversMode && negotiatingBids.isEmpty()) {
                         rides.take(20).forEach { ride ->
                             val pt = if (ride.pickupLat != null && ride.pickupLng != null) {
                                 OsmGeoPoint(ride.pickupLat, ride.pickupLng)
@@ -698,6 +787,7 @@ fun NadorOsmMap(
                     Text(
                         text = when {
                             trackedDriverLocation != null -> "تتبع مباشر • خريطة الناظور"
+                            negotiatingBids.isNotEmpty() -> "عروض السائقين (${negotiatingBids.size})"
                             focusedRoute != null -> "مسار الرحلة • خريطة حقيقية"
                             showDriversMode -> "سائقون متصلون (${onlineDrivers.size})"
                             else -> "طلبات الناظور (${rides.size})"
@@ -843,20 +933,20 @@ fun NadorOsmMap(
 }
 
 private fun createUserBlueDotDrawable(context: Context): BitmapDrawable {
-    val density = context.resources.displayMetrics.density
-    val size = (28 * density).toInt().coerceAtLeast(24)
+    val density = context.resources.displayMetrics.density.coerceAtLeast(2.0f)
+    val size = (30 * density).toInt().coerceAtLeast(48)
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val cx = size / 2f
     val cy = size / 2f
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     paint.color = AndroidColor.parseColor("#332196F3")
     canvas.drawCircle(cx, cy, cx, paint)
     paint.color = AndroidColor.WHITE
     canvas.drawCircle(cx, cy, cx * 0.62f, paint)
     paint.color = AndroidColor.parseColor("#1976D2")
     canvas.drawCircle(cx, cy, cx * 0.44f, paint)
-    return BitmapDrawable(context.resources, bmp)
+    return BitmapDrawable(context.resources, bmp).apply { setFilterBitmap(true) }
 }
 
 private fun createPinBadgeDrawable(
@@ -864,16 +954,16 @@ private fun createPinBadgeDrawable(
     label: String,
     fillHex: String
 ): BitmapDrawable {
-    val density = context.resources.displayMetrics.density
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val density = context.resources.displayMetrics.density.coerceAtLeast(2.0f)
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         color = AndroidColor.WHITE
         textSize = 11.5f * density
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
     val textW = textPaint.measureText(label)
-    val h = (26 * density).toInt().coerceAtLeast(26)
-    val w = (textW + 18 * density).toInt().coerceAtLeast((36 * density).toInt())
+    val h = (28 * density).toInt().coerceAtLeast(42)
+    val w = (textW + 20 * density).toInt().coerceAtLeast((38 * density).toInt())
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val rect = RectF(1.5f * density, 1.5f * density, w - 1.5f * density, h - 1.5f * density)
@@ -891,7 +981,7 @@ private fun createPinBadgeDrawable(
     canvas.drawRoundRect(rect, radius, radius, borderPaint)
     val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(label, rect.centerX(), baseline, textPaint)
-    return BitmapDrawable(context.resources, bmp)
+    return BitmapDrawable(context.resources, bmp).apply { setFilterBitmap(true) }
 }
 
 private fun createTaxiBadgeDrawable(
@@ -900,17 +990,17 @@ private fun createTaxiBadgeDrawable(
     bgHex: String,
     ringHex: String
 ): BitmapDrawable {
-    val density = context.resources.displayMetrics.density
+    val density = context.resources.displayMetrics.density.coerceAtLeast(2.0f)
     val cleanLabel = "TAXI $label".take(11)
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         color = AndroidColor.WHITE
         textSize = 10.5f * density
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
     val textW = textPaint.measureText(cleanLabel)
-    val h = (28 * density).toInt().coerceAtLeast(28)
-    val w = (textW + 18 * density).toInt().coerceAtLeast((44 * density).toInt())
+    val h = (28 * density).toInt().coerceAtLeast(42)
+    val w = (textW + 20 * density).toInt().coerceAtLeast((46 * density).toInt())
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val rect = RectF(2f * density, 2f * density, w - 2f * density, h - 2f * density)
@@ -928,7 +1018,7 @@ private fun createTaxiBadgeDrawable(
     canvas.drawRoundRect(rect, radius, radius, ringPaint)
     val baseline = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(cleanLabel, rect.centerX(), baseline, textPaint)
-    return BitmapDrawable(context.resources, bmp)
+    return BitmapDrawable(context.resources, bmp).apply { setFilterBitmap(true) }
 }
 
 private fun createSosBadgeDrawable(

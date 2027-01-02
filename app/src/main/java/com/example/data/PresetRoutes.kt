@@ -20,8 +20,12 @@ data class PresetTaxiRoute(
     val estimatedDistanceKm: Double
         get() = NadorLocations.estimateDistanceKm(fromKey, toKey)
 
-    fun suggestedFareDh(taxiType: TaxiType, passengers: Int): Int =
-        NadorLocations.suggestedFareDh(estimatedDistanceKm, taxiType, passengers)
+    fun suggestedFareDh(
+        taxiType: TaxiType,
+        passengers: Int,
+        shareMode: TaxiShareMode = TaxiShareMode.SHARED
+    ): Int =
+        NadorLocations.suggestedFareDh(estimatedDistanceKm, taxiType, passengers, shareMode)
 
     fun matches(query: String): Boolean {
         val q = query.trim().lowercase()

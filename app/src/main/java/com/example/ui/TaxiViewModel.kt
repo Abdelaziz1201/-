@@ -38,6 +38,7 @@ import com.example.data.RideStatus
 import com.example.data.SosAlert
 import com.example.data.SosStatus
 import com.example.data.TaxiRepository
+import com.example.data.TaxiShareMode
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -1340,6 +1341,7 @@ class TaxiViewModel(
         dropoffLng: Double?,
         distanceKm: Double,
         taxiType: TaxiType,
+        shareMode: TaxiShareMode = TaxiShareMode.SHARED,
         passengersCount: Long,
         offeredFareDh: Long,
         note: String
@@ -1369,6 +1371,7 @@ class TaxiViewModel(
                 dropoffLng = dropoffLng,
                 distanceKm = distanceKm,
                 taxiType = taxiType,
+                shareMode = shareMode,
                 passengersCount = passengersCount,
                 offeredFareDh = offeredFareDh,
                 note = note

@@ -78,6 +78,7 @@ import com.example.data.RideBid
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.SosAlert
+import com.example.data.TaxiShareMode
 import com.example.data.TaxiType
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -95,6 +96,7 @@ import com.example.ui.components.FocusedRoutePoints
 import com.example.ui.components.NadorDailyInfoCard
 import com.example.ui.components.NadorGoogleMap
 import com.example.ui.components.OnlineTogglePill
+import com.example.ui.components.TaxiShareModeSelector
 import com.example.ui.components.isRideExpired
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -160,6 +162,7 @@ fun RadarScreen(
         dropoffLng: Double?,
         distanceKm: Double,
         taxiType: TaxiType,
+        shareMode: TaxiShareMode,
         passengers: Long,
         fareDh: Long,
         note: String
@@ -188,6 +191,7 @@ fun RadarScreen(
     var pendingCancelOpenRideId by remember { mutableStateOf<String?>(null) }
 
     var passengerTaxiType by remember { mutableStateOf(TaxiType.PETIT) }
+    var passengerShareMode by remember { mutableStateOf(TaxiShareMode.SHARED) }
     var passengersCount by remember { mutableIntStateOf(1) }
     var showPassengersDialog by remember { mutableStateOf(false) }
 
@@ -209,10 +213,23 @@ fun RadarScreen(
         showCreateRideSheet = true
     }
 
+    val passengerRidesList = (passengerRidesState as? UiState.Success)?.data.orEmpty()
+    val passengerOpenRide = passengerRidesList.firstOrNull { RideStatus.safeValueOf(it.status) == RideStatus.OPEN }
+    val passengerActiveRide = passengerRidesList.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
+    val pendingPassengerBids = remember(passengerBids) {
+        passengerBids.filter { BidStatus.safeValueOf(it.status) == BidStatus.PENDING }
+    }
+    val allowedPassengerDriverIds = remember(passengerActiveRide?.assignedDriverId, pendingPassengerBids) {
+        buildSet {
+            passengerActiveRide?.assignedDriverId?.takeIf { it.isNotBlank() }?.let(::add)
+            pendingPassengerBids.forEach { if (it.driverId.isNotBlank()) add(it.driverId) }
+        }
+    }
+
     val onlineDrivers = (onlineDriversState as? UiState.Success)?.data.orEmpty()
-    val filteredDrivers = remember(onlineDrivers, taxiFilter, role, passengerTaxiType) {
+    val filteredDrivers = remember(onlineDrivers, taxiFilter, role, allowedPassengerDriverIds) {
         if (role == UserRole.PASSENGER) {
-            onlineDrivers
+            onlineDrivers.filter { it.driverId in allowedPassengerDriverIds }
         } else {
             when (taxiFilter) {
                 TaxiFilter.ALL -> onlineDrivers
@@ -255,10 +272,6 @@ fun RadarScreen(
         openRides.associateBy { it.id }
     }
 
-    val passengerRidesList = (passengerRidesState as? UiState.Success)?.data.orEmpty()
-    val passengerOpenRide = passengerRidesList.firstOrNull { RideStatus.safeValueOf(it.status) == RideStatus.OPEN }
-    val passengerActiveRide = passengerRidesList.firstOrNull { RideStatus.safeValueOf(it.status).isActive }
-
     val focusedRoute = if (role == UserRole.PASSENGER) {
         (passengerActiveRide ?: passengerOpenRide)?.let { ride ->
             FocusedRoutePoints(
@@ -275,7 +288,7 @@ fun RadarScreen(
     } else null
 
     val trackedDriver = if (role == UserRole.PASSENGER && passengerActiveRide?.assignedDriverId?.isNotBlank() == true) {
-        onlineDrivers.firstOrNull { it.driverId == passengerActiveRide.assignedDriverId }
+        filteredDrivers.firstOrNull { it.driverId == passengerActiveRide.assignedDriverId }
     } else null
     val trackedDriverPoint = if (role == UserRole.PASSENGER && passengerActiveRide != null) {
         when {
@@ -673,7 +686,12 @@ fun RadarScreen(
                 selectedRideId = selectedRideIdOnMap,
                 onRidePinClick = { ride -> onSelectRideOnMap(ride.id) },
                 onlineDrivers = filteredDrivers,
-                showDriversMode = role == UserRole.PASSENGER && passengerActiveRide == null,
+                negotiatingBids = if (role == UserRole.PASSENGER && passengerActiveRide == null && passengerOpenRide != null) {
+                    pendingPassengerBids
+                } else {
+                    emptyList()
+                },
+                showDriversMode = false,
                 focusedRoute = focusedRoute,
                 activeRideStatus = passengerActiveRide?.let { RideStatus.safeValueOf(it.status) },
                 userLocation = userLocation,
@@ -996,19 +1014,18 @@ fun RadarScreen(
                                 onCancel = { pendingCancelOpenRideId = passengerOpenRide.id }
                             )
                         }
-                        val pendingBids = passengerBids.filter { BidStatus.safeValueOf(it.status) == BidStatus.PENDING }
                         item {
                             Text(
                                 text = tr(
-                                    "عروض السائقين (${pendingBids.size})",
-                                    "Offres chauffeurs (${pendingBids.size})",
-                                    "Driver bids (${pendingBids.size})"
+                                    "عروض السائقين (${pendingPassengerBids.size})",
+                                    "Offres chauffeurs (${pendingPassengerBids.size})",
+                                    "Driver bids (${pendingPassengerBids.size})"
                                 ),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        if (pendingBids.isEmpty()) {
+                        if (pendingPassengerBids.isEmpty()) {
                             item {
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -1023,9 +1040,9 @@ fun RadarScreen(
                                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
                                         Text(
                                             text = tr(
-                                                "جاري انتظار عروض سائقي الناظور القريبين...",
-                                                "En attente des offres des chauffeurs proches...",
-                                                "Waiting for nearby Nador driver offers..."
+                                                "في انتظار قبول طلبك أو تلقي عرض جديد من السائقين...",
+                                                "En attente d'acceptation ou d'une nouvelle offre d'un chauffeur...",
+                                                "Waiting for a driver to accept or submit an offer..."
                                             ),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1034,9 +1051,10 @@ fun RadarScreen(
                                 }
                             }
                         } else {
-                            items(pendingBids, key = { it.id }) { bid ->
+                            items(pendingPassengerBids, key = { it.id }) { bid ->
                                 IncomingBidCard(
                                     bid = bid,
+                                    passengerOfferedFareDh = passengerOpenRide.offeredFareDh,
                                     driverRating = driverRatingStats[bid.driverId],
                                     onAccept = { onPassengerAcceptBid(passengerOpenRide, bid) },
                                     onReject = { onPassengerRejectBid(bid) }
@@ -1185,6 +1203,7 @@ fun RadarScreen(
                                     PresetRouteRow(
                                         route = route,
                                         taxiType = passengerTaxiType,
+                                        shareMode = passengerShareMode,
                                         passengers = passengersCount,
                                         isFavorite = favoriteIds.contains(route.id),
                                         onSelect = { openRideSheetFor(route) },
@@ -1196,25 +1215,6 @@ fun RadarScreen(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                                         modifier = Modifier.padding(start = 52.dp)
                                     )
-                                }
-                            }
-
-                            if (selectedSubTab == 0 && filteredDrivers.isNotEmpty()) {
-                                item {
-                                    Text(
-                                        text = tr(
-                                            "السائقون المتصلون الآن (${filteredDrivers.size})",
-                                            "Chauffeurs en ligne (${filteredDrivers.size})",
-                                            "Online drivers (${filteredDrivers.size})"
-                                        ),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 8.dp)
-                                    )
-                                }
-                                items(filteredDrivers.take(5), key = { it.id.ifBlank { it.driverId } }) { driver ->
-                                    OnlineDriverCard(driver = driver)
                                 }
                             }
                         }
@@ -1255,69 +1255,6 @@ fun RadarScreen(
                                         actionLabel = tr("طلب طاكسي الآن", "Commander un taxi", "Request Taxi Now"),
                                         onAction = { openRideSheetFor(null) }
                                     )
-                                }
-                            }
-
-                            item {
-                                Text(
-                                    text = tr(
-                                        "السائقون المتصلون الآن (${filteredDrivers.size})",
-                                        "Chauffeurs en ligne (${filteredDrivers.size})",
-                                        "Online drivers (${filteredDrivers.size})"
-                                    ),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                            when (onlineDriversState) {
-                                is UiState.Loading -> item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 16.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                                    }
-                                }
-                                is UiState.Error -> item {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = onlineDriversState.message,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                            modifier = Modifier.padding(12.dp)
-                                        )
-                                    }
-                                }
-                                is UiState.Success -> {
-                                    if (filteredDrivers.isEmpty()) {
-                                        item {
-                                            Surface(
-                                                shape = RoundedCornerShape(16.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = tr(
-                                                        "لا يوجد سائقون متصلون حالياً. يمكنك نشر طلبك وسيظهر فور اتصالهم.",
-                                                        "Aucun chauffeur en ligne pour le moment. Publiez votre demande dès maintenant.",
-                                                        "No drivers online right now. Post your ride and they will see it as soon as they connect."
-                                                    ),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(16.dp)
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        items(filteredDrivers, key = { it.id.ifBlank { it.driverId } }) { driver ->
-                                            OnlineDriverCard(driver = driver)
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -1490,6 +1427,16 @@ fun RadarScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (role == UserRole.PASSENGER) {
+                        TaxiShareModeSelector(
+                            selectedMode = passengerShareMode,
+                            onSelectMode = { passengerShareMode = it },
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(vertical = 2.dp)
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1671,11 +1618,12 @@ fun RadarScreen(
             prefillTaxiType = if (role == UserRole.PASSENGER) passengerTaxiType else prefillPickup?.let { p ->
                 prefillDropoff?.let { d -> NadorLocations.suggestedTaxiType(p.key, d.key) }
             },
+            prefillShareMode = if (role == UserRole.PASSENGER) passengerShareMode else TaxiShareMode.SHARED,
             prefillPassengers = passengersCount,
             onLocationDetected = onLocationDetected,
             onDismiss = { showCreateRideSheet = false },
-            onCreateRide = { pArea, pKey, pLat, pLng, dArea, dKey, dLat, dLng, dist, type, passengers, fare, note ->
-                onCreateRide(pArea, pKey, pLat, pLng, dArea, dKey, dLat, dLng, dist, type, passengers, fare, note)
+            onCreateRide = { pArea, pKey, pLat, pLng, dArea, dKey, dLat, dLng, dist, type, mode, passengers, fare, note ->
+                onCreateRide(pArea, pKey, pLat, pLng, dArea, dKey, dLat, dLng, dist, type, mode, passengers, fare, note)
                 showCreateRideSheet = false
             }
         )

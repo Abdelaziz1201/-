@@ -16,6 +16,16 @@ enum class TaxiType(val labelAr: String, val shortLabelAr: String) {
     }
 }
 
+enum class TaxiShareMode(val labelAr: String, val labelFr: String, val labelEn: String) {
+    SHARED("مشاركة الطاكسي", "Taxi Partagé", "Shared Taxi"),
+    PRIVATE("طاكسي خاص", "Taxi Privatisé", "Private Taxi");
+
+    companion object {
+        fun safeValueOf(raw: String?): TaxiShareMode =
+            entries.firstOrNull { it.name == raw } ?: SHARED
+    }
+}
+
 enum class UserRole(val labelAr: String) {
     DRIVER("سائق"),
     PASSENGER("راكب");
@@ -197,6 +207,7 @@ data class RideRequest(
     val pickupKey: String = "CENTRE",
     val dropoffKey: String = "CORNICHE",
     val taxiType: String = TaxiType.PETIT.name,
+    val shareMode: String = TaxiShareMode.SHARED.name,
     val passengersCount: Long = 1L,
     val offeredFareDh: Long = 15L,
     val distanceKm: Double = 2.0,

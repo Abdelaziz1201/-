@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.NadorLandmark
 import com.example.data.NadorLocations
 import com.example.data.RideRequest
+import com.example.data.TaxiShareMode
 import com.example.data.TaxiType
 import com.example.ui.theme.TaxiNadorThemeExtras
 
@@ -377,6 +378,7 @@ fun CreateRideBottomSheet(
     prefillPickup: com.example.data.NadorLandmark? = null,
     prefillDropoff: com.example.data.NadorLandmark? = null,
     prefillTaxiType: TaxiType? = null,
+    prefillShareMode: TaxiShareMode = TaxiShareMode.SHARED,
     prefillPassengers: Int = 1,
     onLocationDetected: (com.example.location.GeoPoint) -> Unit = {},
     onDismiss: () -> Unit,
@@ -391,6 +393,7 @@ fun CreateRideBottomSheet(
         dropoffLng: Double?,
         distanceKm: Double,
         taxiType: TaxiType,
+        shareMode: TaxiShareMode,
         passengers: Long,
         fareDh: Long,
         note: String
@@ -427,6 +430,7 @@ fun CreateRideBottomSheet(
     var dropoffMenuExpanded by remember { mutableStateOf(false) }
 
     var taxiType by remember(prefillTaxiType) { mutableStateOf(prefillTaxiType ?: TaxiType.PETIT) }
+    var shareMode by remember(prefillShareMode) { mutableStateOf(prefillShareMode) }
     var passengers by remember(prefillPassengers) { mutableIntStateOf(prefillPassengers.coerceIn(1, 6)) }
 
     val distanceKm = remember(pickupLat, pickupLng, dropoffLat, dropoffLng, pickupKey, dropoffKey) {
@@ -441,8 +445,8 @@ fun CreateRideBottomSheet(
         }
     }
     val minFare = remember(taxiType) { NadorLocations.minFareDh(taxiType).toLong() }
-    val suggestedFare = remember(distanceKm, taxiType, passengers) {
-        NadorLocations.suggestedFareDh(distanceKm, taxiType, passengers)
+    val suggestedFare = remember(distanceKm, taxiType, passengers, shareMode) {
+        NadorLocations.suggestedFareDh(distanceKm, taxiType, passengers, shareMode)
     }
     var offeredFare by remember(suggestedFare, minFare) {
         mutableLongStateOf(suggestedFare.toLong().coerceAtLeast(minFare))
@@ -811,6 +815,40 @@ fun CreateRideBottomSheet(
                 }
             }
 
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    TaxiShareModeSelector(
+                        selectedMode = shareMode,
+                        onSelectMode = { shareMode = it }
+                    )
+                    Text(
+                        text = if (shareMode == TaxiShareMode.PRIVATE) {
+                            com.example.i18n.tr(
+                                "حجز الطاكسي كاملاً لك فقط دون مشاركة مع ركاب آخرين",
+                                "Course privatisée uniquement pour vous",
+                                "Book the entire taxi exclusively for yourself"
+                            )
+                        } else {
+                            com.example.i18n.tr(
+                                "مشاركة الرحلة مع ركاب آخرين بتعرفة اقتصادية",
+                                "Partage du trajet à tarif économique",
+                                "Share the ride at a lower fare"
+                            )
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             // Passengers stepper & Suggested Price info
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -942,6 +980,7 @@ fun CreateRideBottomSheet(
                                 dropoffLng,
                                 finalDist,
                                 taxiType,
+                                shareMode,
                                 passengers.toLong(),
                                 offeredFare,
                                 note

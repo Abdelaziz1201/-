@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.NadorLocations
 import com.example.data.OnlineDriver
+import com.example.data.RideBid
 import com.example.data.RideRequest
 import com.example.data.RideStatus
 import com.example.data.SosAlert
@@ -45,6 +46,7 @@ fun NadorGoogleMap(
     onRidePinClick: (RideRequest) -> Unit,
     modifier: Modifier = Modifier,
     onlineDrivers: List<OnlineDriver> = emptyList(),
+    negotiatingBids: List<RideBid> = emptyList(),
     showDriversMode: Boolean = false,
     focusedRoute: FocusedRoutePoints? = null,
     activeRideStatus: RideStatus? = null,
@@ -66,6 +68,7 @@ fun NadorGoogleMap(
         onRidePinClick = onRidePinClick,
         modifier = modifier,
         onlineDrivers = onlineDrivers,
+        negotiatingBids = negotiatingBids,
         showDriversMode = showDriversMode,
         focusedRoute = focusedRoute,
         activeRideStatus = activeRideStatus,

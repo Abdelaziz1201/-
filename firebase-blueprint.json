@@ -64,6 +64,7 @@
         "pickupKey": { "type": "string" },
         "dropoffKey": { "type": "string" },
         "taxiType": { "type": "string", "enum": ["PETIT", "GRAND"] },
+        "shareMode": { "type": "string", "enum": ["SHARED", "PRIVATE"] },
         "passengersCount": { "type": "integer" },
         "offeredFareDh": { "type": "integer" },
         "distanceKm": { "type": "number" },
